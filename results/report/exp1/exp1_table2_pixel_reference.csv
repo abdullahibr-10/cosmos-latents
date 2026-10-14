@@ -1,0 +1,7 @@
+representation,clips,mean of clip means (deg),95% CI
+"pixels, every frame",100,97.80254992862143,0.5859672608756753
+pixels at the latent frames' times,100,106.89540833877584,0.8378369824438561
+"pixels, mean of each 4-frame group",100,93.68121783706063,1.105507620667693
+"encoder, each frame alone, same times",100,108.74059757045053,0.6206084102547684
+encoder output (what the DiT uses),100,109.87589015377107,0.6817625789785717
+encoder output without latent frame 0,100,110.4129533787236,0.8503296340391302
