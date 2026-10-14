@@ -1,0 +1,230 @@
+"""Access to Cosmos-Predict2.5 through the repo's own inference class, without modifying the repo.
+
+Latents are returned exactly as the model holds them (scaled by sigma_data):
+    pixel clip [3, T, H, W]  ->  latent [16, 1 + (T - 1) // 4, H / 8, W / 8]
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import torch
+
+from .video import latent_length
+
+ACTION_CONFIG = "cosmos_predict2/_src/predict2/action/configs/action_conditioned/config.py"
+
+
+def load_pipeline(model_name: str, offload: bool = False, offload_text_encoder: bool = False):
+    """`model_name` as on the repo's CLI, e.g. "2B/post-trained" or "robot/action-cond"."""
+    from cosmos_predict2._src.predict2.inference.video2world import Video2WorldInference
+    from cosmos_predict2.config import MODEL_CHECKPOINTS, MODEL_KEYS
+
+    key = MODEL_KEYS[model_name] if model_name in MODEL_KEYS else MODEL_KEYS["2B/" + model_name]
+    ckpt = MODEL_CHECKPOINTS[key]
+    kwargs = dict(
+        experiment_name=ckpt.experiment,
+        ckpt_path=ckpt.s3.uri,
+        s3_credential_path="",
+        context_parallel_size=1,
+        offload_diffusion_model=offload,
+        offload_text_encoder=offload or offload_text_encoder,
+        offload_tokenizer=offload,
+    )
+    if "action" in model_name:
+        kwargs["config_file"] = ACTION_CONFIG
+    return Video2WorldInference(**kwargs)
+
+
+def pixel_frames(model) -> int:
+    """Frames the model generates per call (93 for the base model, 13 for robot/action-cond)."""
+    return model.tokenizer.get_pixel_num_frames(model.config.state_t)
+
+
+def release_text_encoder(model) -> None:
+    """Move the text encoder to the CPU once the embeddings exist, as `generate_vid2world` does."""
+    te = getattr(model, "text_encoder", None)
+    if te is not None and getattr(te, "model", None) is not None:
+        te.model = te.model.to("cpu")
+        torch.cuda.empty_cache()
+
+
+def flatten(z: torch.Tensor) -> torch.Tensor:
+    """[16, Tl, h, w] -> [Tl, 16 * h * w]: one point per latent frame."""
+    return z.permute(1, 0, 2, 3).reshape(z.shape[1], -1)
+
+
+@torch.no_grad()
+def encode(model, video: torch.Tensor) -> torch.Tensor:
+    """[1, 3, T, H, W] uint8 -> latent [1, 16, Tl, h, w] (float32, CPU)."""
+    x = video.cuda().to(torch.bfloat16) / 127.5 - 1.0
+    return model.encode(x).float().cpu()
+
+
+@torch.no_grad()
+def encode_frames(model, video: torch.Tensor, chunk: int = 8) -> torch.Tensor:
+    """Each frame encoded as a one-frame clip: [1, 3, T, H, W] uint8 -> [T, 16, h, w]."""
+    out = []
+    for s in range(0, video.shape[2], chunk):
+        frames = video[0, :, s : s + chunk].permute(1, 0, 2, 3).unsqueeze(2)  # [b, 3, 1, H, W]
+        x = frames.cuda().to(torch.bfloat16) / 127.5 - 1.0
+        out.append(model.encode(x)[:, :, 0].float().cpu())
+    return torch.cat(out)
+
+
+@torch.no_grad()
+def decode(model, z: torch.Tensor) -> torch.Tensor:
+    """Latent [1, 16, Tl, h, w] -> uint8 video [3, T, H, W], converted as `examples/action_conditioned.py` does."""
+    video = model.decode(z)[0].float()
+    return (torch.clamp((video + 1) / 2, 0, 1) * 255).to(torch.uint8)
+
+
+def condition_video(cond: torch.Tensor, n_frames: int) -> torch.Tensor:
+    """Conditioning frames [1, 3, n, H, W] padded to `n_frames` by repeating the last one (the repo's padding)."""
+    pad = cond[:, :, -1:].expand(-1, -1, n_frames - cond.shape[2], -1, -1)
+    return torch.cat([cond, pad], dim=2).contiguous()
+
+
+def action_video(first: torch.Tensor, n_frames: int) -> torch.Tensor:
+    """First frame [3, H, W] followed by zeros, the input format of the action-conditioned model."""
+    video = torch.zeros(1, 3, n_frames, *first.shape[-2:], dtype=torch.uint8)
+    video[0, :, 0] = first
+    return video
+
+
+def generate(
+    pipe,
+    video: torch.Tensor,
+    prompt: str,
+    action: torch.Tensor | None = None,
+    n_cond_latent: int = 1,
+    guidance: float = 7.0,
+    seed: int = 0,
+    num_steps: int = 35,
+    negative_prompt: str | None = None,
+    offload_text_encoder: bool = True,
+) -> torch.Tensor:
+    """One sampling run of `generate_samples_from_batch`; returns the denoised latent [1, 16, Tl, h, w] on the GPU."""
+    if negative_prompt is None:
+        from cosmos_predict2.config import DEFAULT_NEGATIVE_PROMPT
+
+        negative_prompt = DEFAULT_NEGATIVE_PROMPT
+    batch = pipe._get_data_batch_input(
+        video=video,
+        prompt=prompt,
+        action=action,
+        num_conditional_frames=n_cond_latent,
+        negative_prompt=negative_prompt,
+        use_neg_prompt=True,
+    )
+    if offload_text_encoder:
+        release_text_encoder(pipe.model)
+    with torch.no_grad():
+        return pipe.model.generate_samples_from_batch(
+            batch, n_sample=1, guidance=guidance, seed=seed, is_negative_prompt=True, num_steps=num_steps
+        )
+
+
+def generate_action_chain(
+    pipe,
+    first_frame: torch.Tensor,
+    actions: np.ndarray,
+    guidance: float = 7.0,
+    seed: int = 0,
+    num_steps: int = 35,
+    negative_prompt: str | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Roll the action-conditioned model over `actions` [N, 7] in consecutive calls, as `examples/action_conditioned.py`
+    does: each call starts from the last decoded frame of the previous one, with seed = seed + start index.
+
+    Returns the latent path [16, latent_length(1 + N), h, w] (float32, CPU) and the decoded video
+    [3, 1 + N, H, W] uint8.
+    The first latent frame of every later call re-encodes the previous call's last frame and is dropped.
+    """
+    n_pix = pixel_frames(pipe.model)
+    chunk = n_pix - 1
+    n_actions = len(actions)
+    n_calls = int(np.ceil(n_actions / chunk))
+    actions = np.concatenate([actions, np.zeros((n_calls * chunk - n_actions, actions.shape[1]), actions.dtype)])
+    cond = first_frame
+    latents, frames = [], []
+    for c in range(n_calls):
+        z = generate(
+            pipe,
+            action_video(cond, n_pix),
+            prompt="",
+            action=torch.from_numpy(actions[c * chunk : (c + 1) * chunk]).float(),
+            guidance=guidance,
+            seed=seed + c * chunk,
+            num_steps=num_steps,
+            negative_prompt=negative_prompt,
+        )
+        video = decode(pipe.model, z).cpu()
+        latents.append(z[0].float().cpu()[:, 0 if c == 0 else 1 :])
+        frames.append(video[:, 0 if c == 0 else 1 :])
+        cond = video[:, -1]
+    return torch.cat(latents, dim=1)[:, : latent_length(1 + n_actions)], torch.cat(frames, dim=1)[:, : 1 + n_actions]
+
+
+def bridge_actions(state: np.ndarray, gripper: np.ndarray) -> np.ndarray:
+    """Bridge arm actions [T - 1, 7] from states, with the repo's defaults (translation and rotation scaled by 20)."""
+    from cosmos_predict2.action_conditioned import get_action_sequence_from_states
+
+    meta = {"state": np.asarray(state).tolist(), "continuous_gripper_state": np.asarray(gripper).tolist()}
+    return np.asarray(get_action_sequence_from_states(meta), np.float32)
+
+
+def planar_actions(pos: np.ndarray, scale: float, gripper: float) -> np.ndarray:
+    """2-D displacements as arm actions [T - 1, 7]: x-y translation scaled by `scale`, no rotation, fixed gripper."""
+    d = np.diff(pos, axis=0)
+    act = np.zeros((len(d), 7), np.float32)
+    act[:, :2] = d * scale
+    act[:, 6] = gripper
+    return act
+
+
+@dataclasses.dataclass
+class X0Recorder:
+    """Records the denoiser's clean-latent estimate x0 = x_t - sigma * v at sampling steps.
+
+    The checkpoints are rectified-flow models: `generate_samples_from_batch` integrates the velocity returned by
+    `model.get_velocity_fn_from_batch(...)` with FlowUniPCMultistepScheduler, sigma = timestep / 1000. Wrapping that
+    method records x0 without touching the repo. Conditioning latent frames are not meaningful in x0.
+    """
+
+    every: int = 1
+    sigmas: list = dataclasses.field(default_factory=list)
+    x0s: list = dataclasses.field(default_factory=list)
+    _calls: int = 0
+    _original = None
+
+    def attach(self, model) -> X0Recorder:
+        self.sigmas.clear()
+        self.x0s.clear()
+        self._calls = 0
+        n_train = float(getattr(model.sample_scheduler.config, "num_train_timesteps", 1000))
+        self._original = model.get_velocity_fn_from_batch
+        rec = self
+
+        def wrapped(*args, **kwargs):
+            velocity = rec._original(*args, **kwargs)
+
+            def velocity_fn(noise, x_t, timestep):
+                v = velocity(noise, x_t, timestep)
+                if rec._calls % rec.every == 0:
+                    sigma = float(timestep.flatten()[0]) / n_train
+                    rec.sigmas.append(sigma)
+                    rec.x0s.append((x_t.float() - sigma * v.float()).detach().to("cpu", torch.float16))
+                rec._calls += 1
+                return v
+
+            return velocity_fn
+
+        model.get_velocity_fn_from_batch = wrapped
+        return self
+
+    def detach(self, model) -> None:
+        if self._original is not None:
+            model.get_velocity_fn_from_batch = self._original
+            self._original = None
