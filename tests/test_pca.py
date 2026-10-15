@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from cosmos_latents.pca import path_view, project_2d
+from cosmos_latents.pca import path_view, project_2d, shared_view
 
 
 def test_straight_path_lies_on_the_x_axis():
@@ -28,3 +28,12 @@ def test_joint_projection_splits_back_per_path():
     a, b = rng.normal(size=(5, 8)), rng.normal(size=(7, 8))
     pa, pb = project_2d([a, b])
     assert pa.shape == (5, 2) and pb.shape == (7, 2)
+
+
+def test_shared_view_keeps_the_joint_variance():
+    rng = np.random.default_rng(4)
+    basis = np.linalg.qr(rng.normal(size=(12, 2)))[0].T
+    a, b = rng.normal(size=(5, 2)) @ basis, rng.normal(size=(6, 2)) @ basis
+    (pa, pb), kept = shared_view([a, b])
+    assert pa.shape == (5, 2) and pb.shape == (6, 2)
+    assert kept == pytest.approx(1.0)

@@ -1,7 +1,14 @@
 import numpy as np
 import pytest
 
-from cosmos_latents.metrics import latent_states, mean_turn_angle, spearman_distance, turn_angles
+from cosmos_latents.metrics import (
+    decreasing_share,
+    goal_distance,
+    latent_states,
+    mean_turn_angle,
+    spearman_distance,
+    turn_angles,
+)
 
 
 def test_straight_line_has_zero_turn():
@@ -43,3 +50,14 @@ def test_spearman_is_one_for_a_scaled_embedding():
 def test_latent_states_pick_frame_zero_then_every_fourth():
     state = np.arange(49)[:, None]
     np.testing.assert_array_equal(latent_states(state, 13)[:, 0], np.arange(0, 49, 4))
+
+
+def test_goal_distance_on_a_straight_path():
+    z = np.outer(np.arange(5.0), np.ones(3))
+    np.testing.assert_allclose(goal_distance(z), [1, 9 / 16, 4 / 16, 1 / 16, 0])
+    assert decreasing_share(goal_distance(z)) == 1.0
+
+
+def test_goal_distance_detects_a_detour():
+    z = np.array([[0.0, 0], [-1, 0], [1, 0], [2, 0]])
+    assert decreasing_share(goal_distance(z)) == pytest.approx(2 / 3)

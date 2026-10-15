@@ -1,6 +1,9 @@
 """PCA comparison figures from the output of scripts/pca_paths.py (CPU, a minute or two).
 
-Writes pca_bridge.{png,pdf}, pca_maze.{png,pdf} and pca_numbers.csv into the same folder:
+Writes into the same folder, per dataset (bridge, maze):
+    pca_<dataset>          one PCA per path, turned so that a straight path lies on the dashed line
+    pca_shared_<dataset>   one PCA per panel with raw axes, and the distance to the goal over time
+and the numbers of both in pca_numbers.csv and pca_shared_numbers.csv:
 
     python scripts/pca_figures.py $RESULTS_DIR/pca
 """
@@ -12,9 +15,16 @@ import os
 
 from cosmos_latents.comparison import load_paths
 from cosmos_latents.data import load_samples
-from cosmos_latents.figures import DATASETS, pca_comparison, save_figure
+from cosmos_latents.figures import DATASETS, pca_comparison, pca_shared, save_figure
 
 log = logging.getLogger("pca_figures")
+
+
+def write_csv(path, rows):
+    with open(path, "w", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def main():
@@ -26,16 +36,17 @@ def main():
 
     samples = load_samples(os.path.join(args.dir, "videos"))
     paths = load_paths(args.dir, samples, args.device)
-    rows = []
+    rows, shared_rows = [], []
     for dataset in DATASETS:
         if any(s.dataset == dataset for s in samples):
             fig, r = pca_comparison(samples, paths, dataset)
             save_figure(fig, args.dir, f"pca_{dataset}")
             rows += r
-    with open(os.path.join(args.dir, "pca_numbers.csv"), "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+            fig, r = pca_shared(samples, paths, dataset)
+            save_figure(fig, args.dir, f"pca_shared_{dataset}")
+            shared_rows += r
+    write_csv(os.path.join(args.dir, "pca_numbers.csv"), rows)
+    write_csv(os.path.join(args.dir, "pca_shared_numbers.csv"), shared_rows)
     for r in rows:
         every4 = (
             f"{r['mean_turn_angle_every_4th_frame_deg']}°" if r["mean_turn_angle_every_4th_frame_deg"] != "" else ""
@@ -50,7 +61,15 @@ def main():
             every4,
             r["pca2_variance_kept_pct"],
         )
-    log.info("figures and pca_numbers.csv in %s", args.dir)
+    for r in shared_rows:
+        log.info(
+            "%-9s %-9s %-31s distance to the goal falls in %5.1f%% of steps",
+            r["dataset"],
+            r["video"],
+            r["panel"],
+            r["goal_distance_falls_pct_of_steps"],
+        )
+    log.info("figures and tables in %s", args.dir)
 
 
 if __name__ == "__main__":

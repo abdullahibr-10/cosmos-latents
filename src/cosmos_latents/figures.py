@@ -1,4 +1,4 @@
-"""Figure style and the PCA comparison figure.
+"""Figure style and the two PCA comparison figures.
 
 Colours: blue = encoder output of the real clip, orange = base denoiser output, aqua = action denoiser output,
 grey = raw pixels. The three videos of a PCA figure use categorical slots 4-6 so they never read as stages.
@@ -11,8 +11,8 @@ import os
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .metrics import mean_turn_angle
-from .pca import path_view
+from .metrics import decreasing_share, goal_distance, mean_turn_angle
+from .pca import path_view, shared_view
 from .video import latent_frame_times
 
 SURFACE, INK, INK2, MUTED, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
@@ -180,4 +180,95 @@ def pca_comparison(samples: list, paths: dict[str, dict[str, np.ndarray]], datas
         va="bottom",
     )
     fig.tight_layout(rect=(0, 0.215, 1, 0.97))
+    return fig, rows
+
+
+def pca_shared(samples: list, paths: dict[str, dict[str, np.ndarray]], dataset: str):
+    """Shared PCA and distance to the goal, four columns (DINOv2 and the three Cosmos stages), one line per video.
+
+    Top: the three videos of a column on their joint first two principal components, raw axes. Bottom: squared
+    distance of each point to the last one (the goal), relative to the start, over the video frames.
+    Returns the figure and one table row per video and column.
+    """
+    apply_style()
+    samples = [s for s in samples if s.dataset == dataset]
+    n_frames = len(samples[0].frames)
+    rows = []
+    fig, axes = plt.subplots(2, 4, figsize=(13.6, 6.6), gridspec_kw={"height_ratios": [1.15, 1], "hspace": 0.32})
+    for col, (key, title) in enumerate(PANELS):
+        top, bottom = axes[0, col], axes[1, col]
+        used = [s for s in samples if key in paths.get(s.id, {})]
+        top.set_title(title, pad=8)
+        blank_axes(top)
+        if not used:
+            top.text(0.5, 0.5, "not computed", ha="center", color=MUTED, transform=top.transAxes)
+            bottom.set_visible(False)
+            continue
+        views, kept = shared_view([paths[s.id][key] for s in used])
+        falls = []
+        for s, xy in zip(used, views):
+            color = VIDEO_COLORS[samples.index(s)]
+            z = paths[s.id][key]
+            top.plot(xy[:, 0], xy[:, 1], color=color, lw=1.6, marker="o", ms=2.6 if len(xy) > 20 else 3.8, zorder=3)
+            top.plot(*xy[0], marker="o", ms=8, mfc=SURFACE, mec=color, mew=1.6, zorder=5)
+            top.plot(*xy[-1], marker="*", ms=12, color=color, mec=SURFACE, mew=0.8, zorder=5)
+            d = goal_distance(z)
+            t = np.arange(len(z)) if key == "dino" else np.array(latent_frame_times(len(z)))
+            bottom.plot(t, d, color=color, lw=1.6, marker="o", ms=2.4 if len(z) > 20 else 3.4, zorder=3)
+            falls.append(decreasing_share(d))
+            rows.append(
+                {
+                    "dataset": DATASETS[dataset],
+                    "video": s.id,
+                    "label": s.label,
+                    "panel": title,
+                    "goal_distance_falls_pct_of_steps": round(100 * falls[-1], 1),
+                    "shared_pca2_variance_kept_pct": round(100 * kept, 1),
+                }
+            )
+        top.set_aspect("equal", adjustable="datalim")
+        top.set_xlabel(f"PC1    (2-D keeps {100 * kept:.0f}%)", color=INK2, fontsize=8.5)
+        top.set_ylabel("PC2", color=INK2, fontsize=8.5)
+        tt = np.linspace(0, n_frames - 1, 50)
+        bottom.plot(tt, (1 - tt / (n_frames - 1)) ** 2, color=AXIS, lw=1.2, ls=(0, (4, 3)), zorder=1)
+        bottom.set_xlim(0, n_frames - 1)
+        bottom.set_ylim(bottom=0)
+        bottom.set_xlabel(
+            f"video frame    (falls in {100 * np.nanmean(falls):.0f}% of steps)", color=INK2, fontsize=8.5
+        )
+        if col == 0:
+            bottom.set_ylabel("distance² to the goal\n(relative to the start)", fontsize=8.5)
+
+    unit = "clips" if dataset == "bridge" else "episodes"
+    fig.suptitle(
+        f"{DATASETS[dataset]}: shared PCA and distance to the goal, {len(samples)} {unit}",
+        x=0.01,
+        ha="left",
+        fontsize=12,
+        fontweight="bold",
+    )
+    handles = [plt.Line2D([], [], color=c, lw=2) for c in VIDEO_COLORS[: len(samples)]]
+    labels = [f"{s.label if len(s.label) <= 46 else s.label[:45].rstrip() + '…'}" for s in samples]
+    fig.legend(
+        handles,
+        labels,
+        loc="lower left",
+        ncol=len(samples),
+        bbox_to_anchor=(0.01, 0.045),
+        fontsize=9,
+        handlelength=1.6,
+        columnspacing=2.2,
+    )
+    fig.text(
+        0.01,
+        0.0,
+        "Top: one PCA for the three videos of each column, raw axes; circle = start, star = goal (last frame). "
+        "Bottom: squared distance of each point to the goal, divided by its value at the start;\ndashed = a straight "
+        "path at constant speed. A planner that follows this distance needs it to fall at every step. Cosmos has one "
+        "point per 4 video frames.",
+        color=MUTED,
+        fontsize=7.8,
+        va="bottom",
+    )
+    fig.subplots_adjust(left=0.07, right=0.99, top=0.9, bottom=0.21, wspace=0.28)
     return fig, rows

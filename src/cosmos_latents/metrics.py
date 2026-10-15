@@ -29,6 +29,17 @@ def mean_turn_angle(z: np.ndarray) -> float:
     return float(a.mean()) if len(a) else float("nan")
 
 
+def goal_distance(z: np.ndarray) -> np.ndarray:
+    """Squared distance of every point to the last one, relative to the first: 1 at the start, 0 at the goal."""
+    d = ((z.astype(np.float64) - z[-1].astype(np.float64)) ** 2).sum(1)
+    return d / max(d[0], 1e-30)
+
+
+def decreasing_share(d: np.ndarray) -> float:
+    """Share of steps in which `d` decreases."""
+    return float((np.diff(d) < 0).mean()) if len(d) > 1 else float("nan")
+
+
 def pair_distances(z: np.ndarray, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Distances between every pair of frames, in latent space and in state space."""
     i, j = np.triu_indices(len(z), k=1)
