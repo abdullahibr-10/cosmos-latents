@@ -1,0 +1,25 @@
+dataset,video,label,panel,goal_distance_falls_pct_of_steps,shared_pca2_variance_kept_pct
+Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",DINOv2 (paper's encoder),58.3,58.4
+Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,DINOv2 (paper's encoder),54.2,58.4
+Bridge,bridge_3,clip 3596: place the red fruit into the bowl,DINOv2 (paper's encoder),52.1,58.4
+Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos encoder output,58.3,51.3
+Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos encoder output,50.0,51.3
+Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos encoder output,58.3,51.3
+Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos base denoiser output,83.3,50.6
+Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos base denoiser output,66.7,50.6
+Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos base denoiser output,75.0,50.6
+Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos action denoiser output,66.7,29.4
+Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos action denoiser output,33.3,29.4
+Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos action denoiser output,58.3,29.4
+PointMaze,maze_1,episode 614,DINOv2 (paper's encoder),50.0,50.3
+PointMaze,maze_2,episode 1812,DINOv2 (paper's encoder),58.3,50.3
+PointMaze,maze_3,episode 1165,DINOv2 (paper's encoder),47.9,50.3
+PointMaze,maze_1,episode 614,Cosmos encoder output,66.7,86.2
+PointMaze,maze_2,episode 1812,Cosmos encoder output,75.0,86.2
+PointMaze,maze_3,episode 1165,Cosmos encoder output,75.0,86.2
+PointMaze,maze_1,episode 614,Cosmos base denoiser output,83.3,94.2
+PointMaze,maze_2,episode 1812,Cosmos base denoiser output,66.7,94.2
+PointMaze,maze_3,episode 1165,Cosmos base denoiser output,83.3,94.2
+PointMaze,maze_1,episode 614,Cosmos action denoiser output,75.0,37.5
+PointMaze,maze_2,episode 1812,Cosmos action denoiser output,75.0,37.5
+PointMaze,maze_3,episode 1165,Cosmos action denoiser output,66.7,37.5
