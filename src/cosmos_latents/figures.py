@@ -183,46 +183,62 @@ def pca_comparison(samples: list, paths: dict[str, dict[str, np.ndarray]], datas
     return fig, rows
 
 
+REAL_MOTION = {"bridge": "Real motion (gripper position)", "maze": "Real motion (ball position)"}
+
+
 def pca_shared(samples: list, paths: dict[str, dict[str, np.ndarray]], dataset: str):
-    """Shared PCA and distance to the goal, four columns (DINOv2 and the three Cosmos stages), one line per video.
+    """Shared PCA and distance to the goal: the real motion as reference, then DINOv2 and the three Cosmos stages,
+    one line per video.
 
     Top: the three videos of a column on their joint first two principal components, raw axes. Bottom: squared
-    distance of each point to the last one (the goal), relative to the start, over the video frames.
-    Returns the figure and one table row per video and column.
+    distance of each point to the last one (the goal), relative to the start, over the video frames. Each column also
+    reports how often the real motion's distance falls at the same frames. Returns the figure and one table row per
+    video and column.
     """
     apply_style()
     samples = [s for s in samples if s.dataset == dataset]
     n_frames = len(samples[0].frames)
+    every4 = np.array(latent_frame_times(1 + (n_frames - 1) // 4))
     rows = []
-    fig, axes = plt.subplots(2, 4, figsize=(13.6, 6.6), gridspec_kw={"height_ratios": [1.15, 1], "hspace": 0.32})
-    for col, (key, title) in enumerate(PANELS):
+    columns = [("real", REAL_MOTION[dataset]), *PANELS]
+    fig, axes = plt.subplots(
+        2, len(columns), figsize=(16.8, 6.6), gridspec_kw={"height_ratios": [1.15, 1], "hspace": 0.32}
+    )
+    for col, (key, title) in enumerate(columns):
         top, bottom = axes[0, col], axes[1, col]
-        used = [s for s in samples if key in paths.get(s.id, {})]
+        if key == "real":
+            series = {s.id: s.pos for s in samples}
+        else:
+            series = {s.id: paths[s.id][key] for s in samples if key in paths.get(s.id, {})}
+        used = [s for s in samples if s.id in series]
         top.set_title(title, pad=8)
         blank_axes(top)
         if not used:
             top.text(0.5, 0.5, "not computed", ha="center", color=MUTED, transform=top.transAxes)
             bottom.set_visible(False)
             continue
-        views, kept = shared_view([paths[s.id][key] for s in used])
-        falls = []
+        views, kept = shared_view([series[s.id] for s in used])
+        falls, real_falls = [], []
         for s, xy in zip(used, views):
             color = VIDEO_COLORS[samples.index(s)]
-            z = paths[s.id][key]
+            z = series[s.id]
+            t = np.arange(len(z)) if key in ("real", "dino") else every4[: len(z)]
+            d = goal_distance(z)
+            falls.append(decreasing_share(d))
+            real_falls.append(decreasing_share(goal_distance(s.pos[t])))
             top.plot(xy[:, 0], xy[:, 1], color=color, lw=1.6, marker="o", ms=2.6 if len(xy) > 20 else 3.8, zorder=3)
             top.plot(*xy[0], marker="o", ms=8, mfc=SURFACE, mec=color, mew=1.6, zorder=5)
             top.plot(*xy[-1], marker="*", ms=12, color=color, mec=SURFACE, mew=0.8, zorder=5)
-            d = goal_distance(z)
-            t = np.arange(len(z)) if key == "dino" else np.array(latent_frame_times(len(z)))
             bottom.plot(t, d, color=color, lw=1.6, marker="o", ms=2.4 if len(z) > 20 else 3.4, zorder=3)
-            falls.append(decreasing_share(d))
             rows.append(
                 {
                     "dataset": DATASETS[dataset],
                     "video": s.id,
                     "label": s.label,
                     "panel": title,
+                    "steps": len(z) - 1,
                     "goal_distance_falls_pct_of_steps": round(100 * falls[-1], 1),
+                    "real_motion_falls_pct_same_frames": round(100 * real_falls[-1], 1),
                     "shared_pca2_variance_kept_pct": round(100 * kept, 1),
                 }
             )
@@ -233,9 +249,12 @@ def pca_shared(samples: list, paths: dict[str, dict[str, np.ndarray]], dataset: 
         bottom.plot(tt, (1 - tt / (n_frames - 1)) ** 2, color=AXIS, lw=1.2, ls=(0, (4, 3)), zorder=1)
         bottom.set_xlim(0, n_frames - 1)
         bottom.set_ylim(bottom=0)
-        bottom.set_xlabel(
-            f"video frame    (falls in {100 * np.nanmean(falls):.0f}% of steps)", color=INK2, fontsize=8.5
-        )
+        if key == "real":
+            coarse = np.nanmean([decreasing_share(goal_distance(s.pos[every4])) for s in used])
+            note = f"falls in {100 * np.nanmean(falls):.0f}%, every 4th frame {100 * coarse:.0f}%"
+        else:
+            note = f"falls in {100 * np.nanmean(falls):.0f}%, real motion {100 * np.nanmean(real_falls):.0f}%"
+        bottom.set_xlabel(f"video frame\n({note})", color=INK2, fontsize=8.5)
         if col == 0:
             bottom.set_ylabel("distance² to the goal\n(relative to the start)", fontsize=8.5)
 
@@ -254,7 +273,7 @@ def pca_shared(samples: list, paths: dict[str, dict[str, np.ndarray]], dataset: 
         labels,
         loc="lower left",
         ncol=len(samples),
-        bbox_to_anchor=(0.01, 0.045),
+        bbox_to_anchor=(0.01, 0.035),
         fontsize=9,
         handlelength=1.6,
         columnspacing=2.2,
@@ -263,12 +282,12 @@ def pca_shared(samples: list, paths: dict[str, dict[str, np.ndarray]], dataset: 
         0.01,
         0.0,
         "Top: one PCA for the three videos of each column, raw axes; circle = start, star = goal (last frame). "
-        "Bottom: squared distance of each point to the goal, divided by its value at the start;\ndashed = a straight "
-        "path at constant speed. A planner that follows this distance needs it to fall at every step. Cosmos has one "
-        "point per 4 video frames.",
+        "Bottom: squared distance of each point to the goal, divided by its value at the start; dashed = a straight "
+        "path at\nconstant speed. Below each panel: share of steps in which the distance falls, and the same share "
+        "for the real motion at the same frames. Cosmos has one point per 4 video frames.",
         color=MUTED,
         fontsize=7.8,
         va="bottom",
     )
-    fig.subplots_adjust(left=0.07, right=0.99, top=0.9, bottom=0.21, wspace=0.28)
+    fig.subplots_adjust(left=0.06, right=0.99, top=0.9, bottom=0.23, wspace=0.3)
     return fig, rows

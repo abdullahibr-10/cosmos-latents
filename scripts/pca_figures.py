@@ -2,7 +2,8 @@
 
 Writes into the same folder, per dataset (bridge, maze):
     pca_<dataset>          one PCA per path, turned so that a straight path lies on the dashed line
-    pca_shared_<dataset>   one PCA per panel with raw axes, and the distance to the goal over time
+    pca_shared_<dataset>   one PCA per panel with raw axes, and the distance to the goal over time, with the
+                           real gripper or ball motion as reference
 and the numbers of both in pca_numbers.csv and pca_shared_numbers.csv:
 
     python scripts/pca_figures.py $RESULTS_DIR/pca
@@ -63,11 +64,13 @@ def main():
         )
     for r in shared_rows:
         log.info(
-            "%-9s %-9s %-31s distance to the goal falls in %5.1f%% of steps",
+            "%-9s %-9s %-31s distance to the goal falls in %5.1f%% of %2d steps (real motion %5.1f%%)",
             r["dataset"],
             r["video"],
             r["panel"],
             r["goal_distance_falls_pct_of_steps"],
+            r["steps"],
+            r["real_motion_falls_pct_same_frames"],
         )
     log.info("figures and tables in %s", args.dir)
 
