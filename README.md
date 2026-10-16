@@ -98,6 +98,8 @@ Every script skips outputs that already exist, so a job can be resubmitted after
 
 Notebook: `bash jobs/submit.sh jobs/notebook.sbatch` starts JupyterLab on an A100 node; the job log prints the SSH
 tunnel and the URL.
+`bash jobs/submit.sh jobs/notebook_run.sbatch [VIDEOS_PER_DATASET=1]` runs it unattended and saves it with its
+outputs to `$RESULTS_DIR/notebook/pipeline.ipynb`.
 
 Tests: `python -m pytest` from the repository root.
 
