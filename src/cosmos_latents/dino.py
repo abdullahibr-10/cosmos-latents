@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -29,7 +30,10 @@ def load_dino(device: str = "cpu") -> Callable[[torch.Tensor], torch.Tensor]:
     os.environ.setdefault("XFORMERS_DISABLED", "1")
     try:
         torch.hub._validate_not_a_forked_repo = lambda *args: True  # avoids a GitHub API call, as the paper repo does
-        model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", trust_repo=True).to(device).eval()
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="xFormers is", category=UserWarning)
+            model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", trust_repo=True, verbose=False)
+        model = model.to(device).eval()
         with torch.no_grad():
             model.forward_features(torch.zeros(1, 3, 224, 224, device=device))
         log.info("DINOv2 ViT-S/14 from torch.hub")

@@ -21,6 +21,7 @@ import numpy as np
 import torch
 
 from cosmos_latents.cosmos import (
+    ACTION_GUIDANCE,
     X0Recorder,
     action_video,
     bridge_actions,
@@ -55,7 +56,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--data", default=os.environ.get("DATA_DIR"))
     ap.add_argument("--num-steps", type=int, default=int(os.environ.get("NUM_STEPS", 35)))
-    ap.add_argument("--guidance", type=float, default=None, help="default: 7 (action), 3 (base)")
+    ap.add_argument("--guidance", type=float, default=None, help="default: 0 (action), 3 (base)")
     ap.add_argument("--record-every", type=int, default=None, help="keep every k-th x0 estimate; default 1 / 5")
     ap.add_argument("--prompt", default="task", help="base model: 'task', 'generic', '' or a literal prompt")
     ap.add_argument("--n-cond-latent", type=int, default=1, help="conditioning latent frames (base model: 1 or 2)")
@@ -67,7 +68,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     is_action = "action" in args.model
-    guidance = args.guidance if args.guidance is not None else (7.0 if is_action else 3.0)
+    guidance = args.guidance if args.guidance is not None else (ACTION_GUIDANCE if is_action else 3.0)
     pipe = load_pipeline(args.model, offload=args.offload, offload_text_encoder=not args.keep_text_encoder)
     model = pipe.model
     n_pix = pixel_frames(model)

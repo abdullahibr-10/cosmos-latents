@@ -19,7 +19,9 @@ class FakeModel:
 
     def generate_samples_from_batch(self, batch, n_sample, guidance, seed, is_negative_prompt, num_steps):
         video = batch["video"]
-        self.calls.append(dict(seed=seed, first=video[0, :, 0].clone(), action=batch["action"].clone()))
+        self.calls.append(
+            dict(seed=seed, guidance=guidance, first=video[0, :, 0].clone(), action=batch["action"].clone())
+        )
         z = torch.full((1, 16, 4, 2, 2), float(seed))
         z[:, :, 0] = video[0, :, 0].float().mean()
         return z
@@ -44,6 +46,7 @@ def test_action_chain_conditions_each_call_on_the_previous_last_frame():
     z, video = generate_action_chain(pipe, first, actions, seed=0, negative_prompt="")
     calls = pipe.model.calls
     assert [c["seed"] for c in calls] == [0, 12, 24, 36]
+    assert [c["guidance"] for c in calls] == [0.0] * 4
     assert torch.equal(calls[0]["first"], first)
     for prev, call in zip(calls, calls[1:]):
         assert torch.equal(

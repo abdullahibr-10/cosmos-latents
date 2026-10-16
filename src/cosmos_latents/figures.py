@@ -144,7 +144,7 @@ def pca_comparison(samples: list, paths: dict[str, dict[str, np.ndarray]], datas
         ax.set_xlabel(text, color=INK2, fontsize=9, labelpad=6)
 
     n_frames, stride = len(samples[0].frames), samples[0].stride
-    unit = "clips" if dataset == "bridge" else "episodes"
+    unit = ("clip" if dataset == "bridge" else "episode") + ("" if len(samples) == 1 else "s")
     step = "" if stride == 1 else f", every {_ordinal(stride)} step"
     fig.suptitle(
         f"{DATASETS[dataset]}: {len(samples)} {unit}, {n_frames} frames each{step}",
@@ -258,7 +258,7 @@ def pca_shared(samples: list, paths: dict[str, dict[str, np.ndarray]], dataset: 
         if col == 0:
             bottom.set_ylabel("distance² to the goal\n(relative to the start)", fontsize=8.5)
 
-    unit = "clips" if dataset == "bridge" else "episodes"
+    unit = ("clip" if dataset == "bridge" else "episode") + ("" if len(samples) == 1 else "s")
     fig.suptitle(
         f"{DATASETS[dataset]}: shared PCA and distance to the goal, {len(samples)} {unit}",
         x=0.01,

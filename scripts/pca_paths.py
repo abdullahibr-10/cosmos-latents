@@ -25,6 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from cosmos_latents.cosmos import (
+    ACTION_GUIDANCE,
     bridge_actions,
     condition_video,
     decode,
@@ -147,7 +148,7 @@ def main():
     ap.add_argument("--reselect", action="store_true", help="pick new videos and delete outputs of the old ones")
     ap.add_argument("--num-steps", type=int, default=int(os.environ.get("NUM_STEPS", 35)))
     ap.add_argument("--guidance-base", type=float, default=3.0)
-    ap.add_argument("--guidance-action", type=float, default=7.0)
+    ap.add_argument("--guidance-action", type=float, default=ACTION_GUIDANCE)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")

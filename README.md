@@ -108,6 +108,9 @@ Tests: `python -m pytest` from the repository root.
   same quantity the scheduler computes internally, without modifying the repo. Here $`\sigma`$ is the noise level.
 - **Action rollouts.** `robot/action-cond` generates 13 frames per call. The PCA comparison chains four calls as
   `examples/action_conditioned.py` does, each starting from the last decoded frame of the previous call.
+- **Guidance.** The action model is sampled with guidance 0, as in NVIDIA's benchmark of this checkpoint
+  (`cosmos_predict2/_src/predict2/action/inference/inference.py`). With the public example's default of 7 the
+  generated frames over-saturate within the first call. The base model uses 3.
 - **Framing.** Bridge frames are resized and center-cropped exactly as the repo's `resize_input`. PointMaze frames are
   letterboxed, so the whole maze stays in view at 704×1280.
 - **Environment.** The cu128 build (torch 2.7, cuDNN 9.7) from NVIDIA's Dockerfile. With the cu130 build (cuDNN 9.13)

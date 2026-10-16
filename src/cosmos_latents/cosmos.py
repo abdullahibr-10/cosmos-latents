@@ -15,6 +15,11 @@ from .video import latent_length
 
 ACTION_CONFIG = "cosmos_predict2/_src/predict2/action/configs/action_conditioned/config.py"
 
+# robot/action-cond is sampled without classifier-free guidance, as in NVIDIA's benchmark of this checkpoint
+# (cosmos_predict2/_src/predict2/action/inference/inference.py). With the public example's default of 7 the frames
+# over-saturate within the first call.
+ACTION_GUIDANCE = 0.0
+
 
 def load_pipeline(model_name: str, offload: bool = False, offload_text_encoder: bool = False):
     """`model_name` as on the repo's CLI, e.g. "2B/post-trained" or "robot/action-cond"."""
@@ -130,7 +135,7 @@ def generate_action_chain(
     pipe,
     first_frame: torch.Tensor,
     actions: np.ndarray,
-    guidance: float = 7.0,
+    guidance: float = ACTION_GUIDANCE,
     seed: int = 0,
     num_steps: int = 35,
     negative_prompt: str | None = None,
