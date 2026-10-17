@@ -28,14 +28,14 @@ measure, ρ, is the Spearman correlation between latent distance and end-effecto
 
 ## Results
 
-100 Bridge clips (IRASim split), 35 sampling steps, the repo's default guidance:
+100 Bridge clips (IRASim split), 35 sampling steps, guidance 3 for the base model and 0 for the action model:
 
 | latent | mean turn angle | change vs the real clip's encoder output | ρ |
 |---|---|---|---|
 | raw pixels, same frames (reference) | 107.3° | | 0.62 |
 | encoder output | 110.0° | | 0.57 |
 | base denoiser output | 104.8° | −1.4° (straighter in 61% of clips, Wilcoxon p = 0.0017) | 0.41 |
-| action denoiser output | 103.5° | −4.4° (straighter in 80% of clips, p = 1.2e−10) | 0.70 |
+| action denoiser output | 106.9° | −1.0° (straighter in 91% of clips, p = 4.7e−16) | 0.73 |
 
 None of the three latents moves along straight paths. The encoder output is about as curved as the raw pixels, and
 the denoisers straighten their output only slightly. On the same videos, the Cosmos encoder output is about as curved
@@ -44,7 +44,8 @@ as the DINOv2 features the paper starts from (Bridge 110° vs 102°, PointMaze 1
 ![PCA comparison on Bridge](results/pca/pca_bridge.png)
 ![PCA comparison on PointMaze](results/pca/pca_maze.png)
 
-All tables are in [`results/report/tables.md`](results/report/tables.md), the figures in [`results/`](results).
+All tables are in [`results/report/tables.md`](results/report/tables.md), the figures in [`results/`](results), and the
+executed notebook with every output in [`results/pipeline.ipynb`](results/pipeline.ipynb).
 
 ## Layout
 
