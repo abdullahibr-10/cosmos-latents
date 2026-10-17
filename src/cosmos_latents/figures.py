@@ -46,7 +46,7 @@ STYLE = {
 }
 
 PANELS = [
-    ("dino", "DINOv2 (paper's encoder)"),
+    ("dino", "DINOv2"),
     ("enc", "Cosmos encoder output"),
     ("base", "Cosmos base denoiser output"),
     ("action", "Cosmos action denoiser output"),
@@ -173,8 +173,8 @@ def pca_comparison(samples: list, paths: dict[str, dict[str, np.ndarray]], datas
         "Each line is one video: its own 2-D PCA, moved to start at the circle and turned so it ends on the dashed "
         "line (square); a straight path would lie on the dashed line.\nSizes are normalised. Turn angle: mean angle "
         "between consecutive steps in the full space (0° straight, 90° unrelated, over 90° partly turning back). "
-        "2-D keeps: share of the\npath's variance the 2-D view shows. DINOv2: one vector per frame (CLS token, as in "
-        "the paper). Cosmos: one latent frame per 4 video frames, so compare it with DINOv2's every-4th-frame angle.",
+        "2-D keeps: share of the\npath's variance the 2-D view shows. DINOv2: one vector per frame (CLS token). "
+        "Cosmos: one latent frame per 4 video frames, so compare it with DINOv2's every-4th-frame angle.",
         color=MUTED,
         fontsize=7.8,
         va="bottom",
