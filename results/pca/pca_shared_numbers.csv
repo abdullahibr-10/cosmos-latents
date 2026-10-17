@@ -11,9 +11,9 @@ Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos encoder outp
 Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos base denoiser output,12,83.3,50.0,50.6
 Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos base denoiser output,12,66.7,50.0,50.6
 Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos base denoiser output,12,75.0,58.3,50.6
-Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos action denoiser output,12,66.7,50.0,29.4
-Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos action denoiser output,12,33.3,50.0,29.4
-Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos action denoiser output,12,58.3,58.3,29.4
+Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos action denoiser output,12,50.0,50.0,50.6
+Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos action denoiser output,12,50.0,50.0,50.6
+Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos action denoiser output,12,58.3,58.3,50.6
 PointMaze,maze_1,episode 614,Real motion (ball position),48,56.2,56.2,100.0
 PointMaze,maze_2,episode 1812,Real motion (ball position),48,58.3,58.3,100.0
 PointMaze,maze_3,episode 1165,Real motion (ball position),48,64.6,64.6,100.0
@@ -26,6 +26,6 @@ PointMaze,maze_3,episode 1165,Cosmos encoder output,12,75.0,58.3,86.2
 PointMaze,maze_1,episode 614,Cosmos base denoiser output,12,83.3,58.3,94.2
 PointMaze,maze_2,episode 1812,Cosmos base denoiser output,12,66.7,58.3,94.2
 PointMaze,maze_3,episode 1165,Cosmos base denoiser output,12,83.3,58.3,94.2
-PointMaze,maze_1,episode 614,Cosmos action denoiser output,12,75.0,58.3,37.5
-PointMaze,maze_2,episode 1812,Cosmos action denoiser output,12,75.0,58.3,37.5
-PointMaze,maze_3,episode 1165,Cosmos action denoiser output,12,66.7,58.3,37.5
+PointMaze,maze_1,episode 614,Cosmos action denoiser output,12,66.7,58.3,46.9
+PointMaze,maze_2,episode 1812,Cosmos action denoiser output,12,66.7,58.3,46.9
+PointMaze,maze_3,episode 1165,Cosmos action denoiser output,12,58.3,58.3,46.9
