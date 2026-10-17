@@ -7,8 +7,8 @@
                                                                     <out>/cosmos/<id>.action.npz
 
 Each stage runs in its own process (one checkpoint per process, as in the repo's inference scripts) and skips videos
-that are done. PointMaze actions are the ball's displacement in the arm's x-y translation, scaled to the Bridge
-clips' median step; the action model was not trained on this.
+whose output exists with the same guidance. PointMaze actions are the ball's displacement in the arm's x-y
+translation, scaled to the Bridge clips' median step; the action model was not trained on this.
 
     python scripts/pca_paths.py select --out $RESULTS_DIR/pca
     python scripts/pca_paths.py base   --out $RESULTS_DIR/pca
@@ -37,7 +37,7 @@ from cosmos_latents.cosmos import (
     pixel_frames,
     planar_actions,
 )
-from cosmos_latents.data import load_samples, select_bridge, select_maze
+from cosmos_latents.data import is_current, load_samples, select_bridge, select_maze
 from cosmos_latents.video import latent_length, to_model_video
 
 log = logging.getLogger("pca_paths")
@@ -64,7 +64,7 @@ def stage_select(args):
 
 
 def stage_base(args):
-    samples = [s for s in load_samples(os.path.join(args.out, "videos")) if not exists(args.out, s.id, "base")]
+    samples = pending(args.out, load_samples(os.path.join(args.out, "videos")), "base", args.guidance_base)
     if not samples:
         return
     pipe = load_pipeline("2B/post-trained", offload_text_encoder=True)
@@ -83,6 +83,7 @@ def stage_base(args):
             z_base=flatten(z[0].float().cpu()[:, :n_latent]).numpy(),
             video=preview.to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy(),
             prompt=s.prompt,
+            guidance=np.array(args.guidance_base),
         )
         log.info("%s: encoder %s, base denoiser %s", s.id, tuple(z_enc.shape), n_latent)
 
@@ -90,7 +91,7 @@ def stage_base(args):
 def stage_action(args):
     samples = load_samples(os.path.join(args.out, "videos"))
     actions = action_inputs(samples)
-    samples = [s for s in samples if not exists(args.out, s.id, "action")]
+    samples = pending(args.out, samples, "action", args.guidance_action)
     if not samples:
         return
     pipe = load_pipeline("robot/action-cond", offload_text_encoder=True)
@@ -105,6 +106,7 @@ def stage_action(args):
             z_action=flatten(z).numpy(),
             video=video.permute(1, 2, 3, 0).numpy(),
             actions=act,
+            guidance=np.array(args.guidance_action),
         )
         log.info("%s: action denoiser %s", s.id, tuple(z.shape))
 
@@ -131,8 +133,15 @@ def output_path(out: str, sample_id: str, stage: str) -> str:
     return os.path.join(out, "cosmos", f"{sample_id}.{stage}.npz")
 
 
-def exists(out: str, sample_id: str, stage: str) -> bool:
-    return os.path.exists(os.path.join(out, "cosmos", f"{sample_id}.{stage}.npz"))
+def pending(out: str, samples: list, stage: str, guidance: float) -> list:
+    """The samples whose output of `stage` is missing or was made with another guidance."""
+    todo = []
+    for s in samples:
+        if is_current(output_path(out, s.id, stage), guidance=guidance):
+            log.info("%s: %s output up to date", s.id, stage)
+        else:
+            todo.append(s)
+    return todo
 
 
 def main():

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from cosmos_latents.data import Sample, load_samples, select_maze
+from cosmos_latents.data import Sample, is_current, load_samples, select_maze
 
 
 @pytest.fixture
@@ -54,3 +54,12 @@ def test_sample_round_trip(tmp_path):
     (loaded,) = load_samples(str(tmp_path))
     assert loaded.id == "bridge_1" and loaded.stride == 1 and loaded.prompt == "prompt"
     np.testing.assert_array_equal(loaded.state, s.state)
+
+
+def test_is_current_compares_the_stored_settings(tmp_path):
+    f = str(tmp_path / "out.npz")
+    assert not is_current(f, guidance=0.0)
+    np.savez(f, z=np.zeros(2), guidance=np.array(7.0))
+    assert is_current(f, guidance=7.0)
+    assert not is_current(f, guidance=0.0)
+    assert not is_current(f, guidance=7.0, seed=0)  # a setting the file does not record

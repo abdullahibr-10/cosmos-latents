@@ -160,6 +160,7 @@ def load_generated(d, keep=()):
                 x0=None,
                 sigmas=None,
                 state_xy=x["state"][:, :2],
+                guidance=float(x["guidance"]),
             )
             if x["x0_steps"].ndim == 3:
                 x0 = x["x0_steps"]
@@ -168,6 +169,9 @@ def load_generated(d, keep=()):
             if name in keep:
                 q["real"], q["gen"] = real.astype(np.float32), gen.astype(np.float32)
         out[name] = q
+    guidances = sorted({q["guidance"] for q in out.values()})
+    if len(guidances) > 1:
+        raise SystemExit(f"{d} mixes runs with guidance {guidances}; rerun the experiment to finish it")
     return out
 
 
@@ -577,7 +581,7 @@ def main():
         ]
         write_csv(os.path.join(dirs[k], f"{k}_table2_vs_real_clip.csv"), t2h, t2)
         md += [
-            f"## Exp {num}: {meta['model']} output ({meta['given']})\n",
+            f"## Exp {num}: {meta['model']} output ({meta['given']}, guidance {e[names[0]]['guidance']:g})\n",
             f"### Table {num}.1 Summary\n",
             md_table(STATS_HEADER, t1),
             f"### Table {num}.2 Output vs real clip, per-clip means\n",

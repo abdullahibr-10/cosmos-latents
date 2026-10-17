@@ -6,7 +6,8 @@
 Per clip: z_real [Tl_real, D] (encoder output of the real clip), z_gen [Tl, D] (denoiser output, conditioning frames
 included), x0_steps [S, Tl, D] (the denoiser's clean-latent estimate at S sampling steps, float16) with their noise
 levels `sigmas`, and the robot state. The models generate a fixed length (93 / 13 frames); Bridge clips are often
-shorter, so real and generated latents are compared on the frames both have.
+shorter, so real and generated latents are compared on the frames both have. Clips whose output exists with the same
+guidance are skipped.
 
     python scripts/exp_denoiser.py --model 2B/post-trained --out $RESULTS_DIR/exp2 --n 100
     python scripts/exp_denoiser.py --model robot/action-cond --out $RESULTS_DIR/exp3 --n 100
@@ -32,7 +33,7 @@ from cosmos_latents.cosmos import (
     load_pipeline,
     pixel_frames,
 )
-from cosmos_latents.data import BRIDGE_PROMPT, list_bridge
+from cosmos_latents.data import BRIDGE_PROMPT, is_current, list_bridge
 from cosmos_latents.video import read_video, to_model_video, usable_length
 
 log = logging.getLogger("exp_denoiser")
@@ -69,6 +70,20 @@ def main():
 
     is_action = "action" in args.model
     guidance = args.guidance if args.guidance is not None else (ACTION_GUIDANCE if is_action else 3.0)
+
+    def output_for(ann: str) -> str:
+        return os.path.join(args.out, os.path.splitext(os.path.basename(ann))[0] + ".npz")
+
+    pairs = list_bridge(args.data, args.n, seed=args.seed, split=args.split)
+    if args.shard:
+        k, n_shards = (int(v) for v in args.shard.split("/"))
+        pairs = pairs[k::n_shards]
+    total = len(pairs)
+    pairs = [(v, a) for v, a in pairs if not is_current(output_for(a), guidance=guidance)]
+    log.info("%s: %d of %d clips up to date", args.model, total - len(pairs), total)
+    if not pairs:
+        return
+
     pipe = load_pipeline(args.model, offload=args.offload, offload_text_encoder=not args.keep_text_encoder)
     model = pipe.model
     n_pix = pixel_frames(model)
@@ -80,18 +95,12 @@ def main():
         res = tuple(int(x) for x in args.resolution.split(","))
     log.info("%s: %d frames per sample at %s, guidance %s", args.model, n_pix, res, guidance)
 
-    pairs = list_bridge(args.data, args.n, seed=args.seed, split=args.split)
-    if args.shard:
-        k, n_shards = (int(v) for v in args.shard.split("/"))
-        pairs = pairs[k::n_shards]
     recorder = X0Recorder(every=args.record_every or (1 if is_action else 5))
     n_cond_pix = 4 * (args.n_cond_latent - 1) + 1
 
     for i, (video_path, ann) in enumerate(pairs, 1):
         name = os.path.splitext(os.path.basename(ann))[0]
-        out = os.path.join(args.out, f"{name}.npz")
-        if os.path.exists(out):
-            continue
+        out = output_for(ann)
         frames = read_video(video_path)
         with open(ann) as fh:
             meta = json.load(fh)

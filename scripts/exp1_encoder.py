@@ -20,6 +20,10 @@ from cosmos_latents.video import read_video, to_model_video, usable_length
 log = logging.getLogger("exp1")
 
 
+def clip_name(annotation: str) -> str:
+    return os.path.splitext(os.path.basename(annotation))[0]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
@@ -34,14 +38,16 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     res = tuple(int(x) for x in args.resolution.split(","))
 
-    model = load_pipeline(args.model).model
     pairs = list_bridge(args.data, args.n, seed=args.seed, split=args.split)
-    log.info("%d clips at %s, up to %d frames", len(pairs), res, args.max_frames)
+    total = len(pairs)
+    pairs = [(v, a) for v, a in pairs if not os.path.exists(os.path.join(args.out, clip_name(a) + ".npz"))]
+    log.info("%d of %d clips done; encoding the rest at %s", total - len(pairs), total, res)
+    if not pairs:
+        return
+    model = load_pipeline(args.model).model
     for i, (video_path, ann) in enumerate(pairs, 1):
-        name = os.path.splitext(os.path.basename(ann))[0]
+        name = clip_name(ann)
         out = os.path.join(args.out, f"{name}.npz")
-        if os.path.exists(out):
-            continue
         with open(ann) as fh:
             meta = json.load(fh)
         frames = read_video(video_path)[: args.max_frames]

@@ -83,6 +83,16 @@ NVIDIA's repo and this project to node-local disk first, since importing from Lu
 
 ## Running
 
+One job brings everything up to date and runs the notebook on the results:
+
+```bash
+bash jobs/submit.sh jobs/run_all.sbatch
+```
+
+It computes only what is missing or was made with another guidance (Exp 1–3, the six PCA videos), rebuilds the
+tables and figures, executes `notebooks/pipeline.ipynb`, and copies the figures, tables and executed notebook into
+`results/`. The steps also run as separate jobs, for example to split Exp 2 from scratch over four GPUs:
+
 ```bash
 bash jobs/submit.sh jobs/exp1_encoder.sbatch
 for k in 0 1 2 3; do bash jobs/submit.sh jobs/exp2_base.sbatch "EXTRA=--shard $k/4"; done
@@ -94,12 +104,10 @@ python $PROJECT_DIR/scripts/report.py $RESULTS_DIR            # -> $RESULTS_DIR/
 python $PROJECT_DIR/scripts/pca_figures.py $RESULTS_DIR/pca    # -> $RESULTS_DIR/pca
 ```
 
-Every script skips outputs that already exist, so a job can be resubmitted after a time-out.
+Every script skips outputs that already exist with the same guidance, so a job can be resubmitted after a time-out.
 
 Notebook: `bash jobs/submit.sh jobs/notebook.sbatch` starts JupyterLab on an A100 node; the job log prints the SSH
-tunnel and the URL.
-`bash jobs/submit.sh jobs/notebook_run.sbatch [VIDEOS_PER_DATASET=1]` runs it unattended and saves it with its
-outputs to `$RESULTS_DIR/notebook/pipeline.ipynb`.
+tunnel and the URL. The notebook reads the results above and replays in a few minutes once they are up to date.
 
 Tests: `python -m pytest` from the repository root.
 

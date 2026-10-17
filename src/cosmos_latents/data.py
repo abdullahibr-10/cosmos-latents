@@ -124,6 +124,15 @@ def load_samples(directory: str) -> list[Sample]:
     return [Sample.load(f) for f in files]
 
 
+def is_current(path: str, **settings) -> bool:
+    """True if the .npz at `path` exists and stores every given setting with the same value. Outputs made with other
+    or unrecorded settings count as missing, so they are computed again."""
+    if not os.path.exists(path):
+        return False
+    with np.load(path) as f:
+        return all(k in f.files and np.array_equal(f[k], np.asarray(v)) for k, v in settings.items())
+
+
 def path_length(pos: np.ndarray) -> float:
     return float(np.linalg.norm(np.diff(pos, axis=0), axis=1).sum())
 
