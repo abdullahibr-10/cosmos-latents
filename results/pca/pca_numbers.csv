@@ -1,7 +1,7 @@
 dataset,video,label,panel,points,dims,mean_turn_angle_deg,mean_turn_angle_every_4th_frame_deg,pca2_variance_kept_pct
-Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",DINOv2 (paper's encoder),49,384,102.5,93.6,75.4
-Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,DINOv2 (paper's encoder),49,384,99.3,110.1,58.1
-Bridge,bridge_3,clip 3596: place the red fruit into the bowl,DINOv2 (paper's encoder),49,384,98.7,102.2,72.9
+Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",DINOv2,49,384,102.5,93.6,75.4
+Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,DINOv2,49,384,99.3,110.1,58.1
+Bridge,bridge_3,clip 3596: place the red fruit into the bowl,DINOv2,49,384,98.7,102.2,72.9
 Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos encoder output,13,20480,108.9,,56.2
 Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos encoder output,13,20480,109.7,,62.5
 Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos encoder output,13,20480,111.0,,46.4
@@ -11,9 +11,9 @@ Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos base denoise
 Bridge,bridge_1,"clip 16042: Move the sushi to the opposite corner, on the other side of the green rag.",Cosmos action denoiser output,13,20480,107.7,,56.3
 Bridge,bridge_2,clip 11714: Pick up the pot and place it on the right of the red fork,Cosmos action denoiser output,13,20480,108.1,,63.9
 Bridge,bridge_3,clip 3596: place the red fruit into the bowl,Cosmos action denoiser output,13,20480,109.7,,47.1
-PointMaze,maze_1,episode 614,DINOv2 (paper's encoder),49,384,103.0,112.4,54.4
-PointMaze,maze_2,episode 1812,DINOv2 (paper's encoder),49,384,113.1,115.0,49.2
-PointMaze,maze_3,episode 1165,DINOv2 (paper's encoder),49,384,108.3,117.9,56.2
+PointMaze,maze_1,episode 614,DINOv2,49,384,103.0,112.4,54.4
+PointMaze,maze_2,episode 1812,DINOv2,49,384,113.1,115.0,49.2
+PointMaze,maze_3,episode 1165,DINOv2,49,384,108.3,117.9,56.2
 PointMaze,maze_1,episode 614,Cosmos encoder output,13,20480,107.1,,87.0
 PointMaze,maze_2,episode 1812,Cosmos encoder output,13,20480,108.4,,87.0
 PointMaze,maze_3,episode 1165,Cosmos encoder output,13,20480,110.1,,89.3
