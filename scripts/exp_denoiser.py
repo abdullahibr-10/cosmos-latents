@@ -58,12 +58,15 @@ def main():
     ap.add_argument("--data", default=os.environ.get("DATA_DIR"))
     ap.add_argument("--num-steps", type=int, default=int(os.environ.get("NUM_STEPS", 35)))
     ap.add_argument("--guidance", type=float, default=None, help="default: 0 (action), 3 (base)")
-    ap.add_argument("--record-every", type=int, default=None, help="keep every k-th x0 estimate; default 1 / 5")
+    ap.add_argument(
+        "--record-every", type=int, default=None, help="keep every k-th x0 estimate; default 1 (action), 5 (base)"
+    )
     ap.add_argument("--prompt", default="task", help="base model: 'task', 'generic', '' or a literal prompt")
     ap.add_argument("--n-cond-latent", type=int, default=1, help="conditioning latent frames (base model: 1 or 2)")
-    ap.add_argument("--resolution", default=None, help="H,W; default 256,320 (action) or the model's own (base)")
+    ap.add_argument(
+        "--resolution", default=None, help="H,W or 'none' (the model's own); default 256,320 (action), own (base)"
+    )
     ap.add_argument("--shard", default=None, help="k/n: every n-th clip starting at k, for parallel jobs")
-    ap.add_argument("--offload", action="store_true", help="offload DiT, tokenizer and text encoder between uses")
     ap.add_argument("--keep-text-encoder", action="store_true", help="keep the 7B text encoder on the GPU")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -84,7 +87,7 @@ def main():
     if not pairs:
         return
 
-    pipe = load_pipeline(args.model, offload=args.offload, offload_text_encoder=not args.keep_text_encoder)
+    pipe = load_pipeline(args.model)
     model = pipe.model
     n_pix = pixel_frames(model)
     if not args.resolution:

@@ -1,7 +1,8 @@
 """Latent paths for the PCA comparison: the same Bridge and PointMaze videos through the three Cosmos stages.
 
     select   pick the videos and store their frames                  <out>/videos/<id>.npz
-    base     2B/post-trained: encoder output of the real video, and the base denoiser output given frame 0 + text
+    base     2B/post-trained: encoder output of the real video at 256x320 (as in Exp 1 and for the action model),
+             and the base denoiser output at its own 704x1280 given frame 0 + text
                                                                     <out>/cosmos/<id>.base.npz
     action   robot/action-cond: action denoiser output given frame 0 + actions, 4 chained calls of 13 frames
                                                                     <out>/cosmos/<id>.action.npz
@@ -49,7 +50,7 @@ PREVIEW = (176, 320)  # stored size of the base model's 704x1280 output
 def stage_select(args):
     vdir = os.path.join(args.out, "videos")
     if len(glob.glob(os.path.join(vdir, "*.npz"))) >= 2 * args.k and not args.reselect:
-        log.info("videos already selected in %s", vdir)
+        log.info("videos already selected")
         return
     if (args.frames - 1) % 4:
         raise SystemExit("--frames must be 1 + 4k")
@@ -67,7 +68,7 @@ def stage_base(args):
     samples = pending(args.out, load_samples(os.path.join(args.out, "videos")), "base", args.guidance_base)
     if not samples:
         return
-    pipe = load_pipeline("2B/post-trained", offload_text_encoder=True)
+    pipe = load_pipeline("2B/post-trained")
     model = pipe.model
     n_pix, res = pixel_frames(model), tuple(model.get_video_height_width())
     for s in samples:
@@ -94,7 +95,7 @@ def stage_action(args):
     samples = pending(args.out, samples, "action", args.guidance_action)
     if not samples:
         return
-    pipe = load_pipeline("robot/action-cond", offload_text_encoder=True)
+    pipe = load_pipeline("robot/action-cond")
     for s in samples:
         first = to_model_video(s.frames[:1], SMALL, s.fit)[0, :, 0]
         act = actions[s.id][: len(s.frames) - 1]

@@ -38,7 +38,7 @@ run report.py "$RESULTS_DIR"
 run pca_figures.py "$RESULTS_DIR/pca" --device cuda
 
 step "Notebook"
-jupyter nbconvert --to notebook --execute "$PROJECT_DIR/notebooks/pipeline.ipynb" \
+python -m jupyter nbconvert --to notebook --execute "$PROJECT_DIR/notebooks/pipeline.ipynb" \
   --ExecutePreprocessor.timeout=-1 --output-dir "$RESULTS_DIR" --output pipeline.ipynb
 
 dest="$SLURM_SUBMIT_DIR/results"

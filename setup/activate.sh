@@ -28,7 +28,7 @@ export PYTORCH_ALLOC_CONF="${PYTORCH_ALLOC_CONF:-expandable_segments:True}"
 
 # transformer_engine needs libnvrtc; the nodes have no system CUDA, so point it at the pip wheel's copy.
 SITE="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-NVRTC="$(ls "$SITE"/nvidia/*/lib/libnvrtc.so* 2>/dev/null | grep -v builtins | head -1)"
+NVRTC="$(ls "$SITE"/nvidia/*/lib/libnvrtc.so* 2>/dev/null | grep -v builtins | head -1 || true)"
 if [ -n "$NVRTC" ]; then
   export CUDA_HOME="$(dirname "$(dirname "$NVRTC")")"
   export LD_LIBRARY_PATH="$CUDA_HOME/lib:$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
@@ -50,6 +50,7 @@ fi
 start_monitor() {
   local every="${MONITOR_EVERY:-600}"
   (
+    set +e +o pipefail  # the job's strict mode would end the loop at the first empty pgrep
     while true; do
       sleep "$every"
       local pid

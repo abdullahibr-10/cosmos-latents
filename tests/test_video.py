@@ -25,12 +25,13 @@ def test_resize_and_crop_covers_the_target():
 
 def test_letterbox_keeps_the_whole_frame():
     frames = np.full((2, 224, 224, 3), 200, np.uint8)
-    frames[:, :, :, 0] = 10
+    frames[:, :8] = 0  # a dark strip along the top edge of the image
     out = letterbox(frames, (176, 320)).numpy()
     assert out.shape == (2, 3, 176, 320)
     left = (320 - 176) // 2
-    assert (out[:, 0, :, :left] == 10).all()  # padding takes the border colour
-    assert (out[:, 1, :, left : left + 176] == 200).all()
+    assert (out[:, :, :, :left] == 200).all()  # padding takes the median border colour
+    assert (out[:, :, :4, left : left + 176] < 50).all()  # the strip at the image edge is kept
+    assert (resize_and_crop(frames, (176, 320)).numpy()[:, :, :4] > 150).all()  # cropping cuts it away
 
 
 def test_to_model_video_layout():

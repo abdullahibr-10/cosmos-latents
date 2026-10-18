@@ -1,7 +1,8 @@
 #!/bin/bash
-# Download the checkpoints, Bridge (IRASim split) and PointMaze (DINO-WM) on a login node, so jobs never wait on the
-# network. Requires `huggingface-cli login` and the accepted license of nvidia/Cosmos-Predict2.5-2B and the gated
-# facebook/jepa-wms dataset.
+# Download the two DiT checkpoints, Bridge (IRASim split) and PointMaze (DINO-WM) on a login node. The VAE and
+# text-encoder checkpoints are fetched on the first model load (jobs/smoke.sbatch does this), DINOv2 through torch.hub
+# on its first use. Requires `huggingface-cli login` and the accepted license of nvidia/Cosmos-Predict2.5-2B and the
+# gated facebook/jepa-wms dataset.
 #   bash setup/03_download.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
