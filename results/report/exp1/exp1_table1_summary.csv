@@ -1,0 +1,3 @@
+latent,shape (C x T x H x W),clips,angles,mean angle (deg),median (deg),mean cos,rho mean
+"encoder output, real clip",16 x 4-13 x 32 x 40,100,692,110.00267871364052,109.67842890771138,-0.3384472935134622,0.5657046811706443
+raw pixels at the same times,3 x T x 256 x 320,100,692,107.2622003361767,105.93883959927649,-0.29140579944467077,0.6219062802996885

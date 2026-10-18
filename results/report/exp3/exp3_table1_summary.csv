@@ -1,0 +1,3 @@
+latent,shape (C x T x H x W),clips,angles,mean angle (deg),median (deg),mean cos,rho mean
+action denoiser output,16 x 4 x 32 x 40,100,200,106.88682419341116,107.0673615049202,-0.2885289368570123,0.730285714285714
+"encoder output of the real clip, same frames",16 x 4 x 32 x 40,100,200,107.93261923885126,108.35491312142122,-0.3060636350909858,0.7325714285714284
