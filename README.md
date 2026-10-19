@@ -3,8 +3,8 @@
 How straight are the latent trajectories of [Cosmos-Predict2.5-2B](https://github.com/nvidia-cosmos/cosmos-predict2.5)?
 Gradient-based planning in a learned latent space relies on Euclidean distance tracking progress towards a goal,
 which holds when feasible trajectories are close to straight. This project measures the curvature of Cosmos latents
-on robot videos at three points of the model, and compares them with the DINOv2 features used in
-*Temporal Straightening for Latent Planning* on the same videos.
+on robot videos at three points of the model in two ways: turn angles over 100 Bridge clips, and a PCA view of the paths
+of six videos (Bridge and PointMaze), next to the DINOv2 features used in *Temporal Straightening for Latent Planning*.
 
 | stage | checkpoint | input | resolution, frames |
 |---|---|---|---|
@@ -29,10 +29,22 @@ latent frames.
 
 ## Results
 
+### Turn angles on 100 Bridge clips
+
 100 Bridge clips (IRASim split), 35 sampling steps, guidance 3 for the base model and 0 for the action model.
-Each denoiser output is compared with the encoder output of the same real clip at the denoiser's resolution and on the
-same latent frames (Exp 2: 704×1280, the 4 to 20 latent frames the clip has; Exp 3: 256×320, 4 latent frames), so these
-references differ from the 110.0° of Exp 1:
+
+Resolution and length change the turn angle by themselves, so each denoiser is compared with a reference made under
+its own conditions: the same real clip, through the same encoder, at the denoiser's resolution, on the latent frames
+that both the real clip and the generated video have.
+
+- Exp 2 (base): 704×1280. The real clips have 4 to 20 latent frames and the generated video has 24, so the first 4 to
+  20 are compared. Reference: 105.9°.
+- Exp 3 (action): 256×320. The model makes 13 frames per call, so the first 4 latent frames are compared.
+  Reference: 107.9°.
+
+Exp 1's 110.0° (256×320, up to 13 latent frames) is a third setting, so compare each denoiser with its own reference,
+not with the encoder row. The reference and the change are means over clips, so every clip counts once; the first
+column pools all angles.
 
 | latent | mean turn angle (all angles) | real clip → output, same frames (mean of clip means) | ρ |
 |---|---|---|---|
@@ -42,17 +54,57 @@ references differ from the 110.0° of Exp 1:
 | action denoiser output | 106.9° | 107.9° → 106.9°: −1.0°, straighter in 91% of clips (p = 4.7e−16) | 0.73 |
 
 None of the three latents moves along straight paths. The encoder output is about as curved as the raw pixels, and
-the denoisers straighten their output only slightly. On the same videos, the Cosmos encoder output is about as curved
-as the DINOv2 features the paper starts from (Bridge 110° vs 102°, PointMaze 109° vs 115°, at the same frame spacing):
+the denoisers straighten their output only slightly.
+
+### PCA view of six videos
+
+To see the shape of the paths, six videos of 49 frames go through all four encoders: the 3 Bridge clips with the most
+gripper travel among the 100 above, and 3 PointMaze episodes (DINO-WM data, every 2nd step) with the most ball travel.
+DINOv2 ViT-S/14 gives one point per frame (CLS token). The Cosmos stages give one point per latent frame, 13 per
+video; the action model is chained over four calls.
+
+Each path gets its own PCA. It is centred, projected on its first two principal components, moved to start at the
+circle, turned to end on the dashed line, and scaled to size 1, so a straight path lies on the dashed line. "2-D keeps"
+under each panel is the share of the path's variance that the view shows. The turn angle is still computed in the full
+space; the picture shows the shape, the angle is the measurement. One PCA per path, because the Bridge clips are
+different scenes: a PCA over all of them would mostly separate the scenes.
+
+| mean turn angle, 3 videos | DINOv2, every frame | DINOv2, every 4th frame | encoder | base denoiser | action denoiser |
+|---|---|---|---|---|---|
+| Bridge | 100° | 102° | 110° | 104° | 108° |
+| PointMaze | 108° | 115° | 109° | 91° | 108° |
+
+Cosmos has one latent frame per 4 video frames, so compare it with DINOv2 at every 4th frame. On the same videos the
+Cosmos encoder output is about as curved as DINOv2: more on Bridge, a little less on PointMaze.
 
 ![PCA comparison on Bridge](results/pca/pca_bridge.png)
 ![PCA comparison on PointMaze](results/pca/pca_maze.png)
 
+- **Bridge.** No path is straight. The encoder paths make large bends; the action denoiser follows the real arm, so its
+  paths have similar shapes. The base denoiser draws a different arm and motion from frame 0 and the text, so its
+  path belongs to another video of the same scene.
+- **PointMaze.** Only a small ball moves. The first latent frame encodes frame 0 alone, so the first two steps dominate
+  the 2-D view of the encoder and base paths (88% and 95% kept); the small later steps still turn back on average.
+  The base denoiser's 91° does not mean a straighter path: its ball barely moves after the second step. The action
+  model receives the ball motion as arm actions, which it was never trained on, and its ball stays near the start.
+
+A second figure per dataset ([`pca_shared_bridge.png`](results/pca/pca_shared_bridge.png),
+[`pca_shared_maze.png`](results/pca/pca_shared_maze.png)) uses one PCA for the three videos of each encoder and plots
+the squared distance of each point to the last one, relative to the start. A planner that follows this distance needs
+it to fall at every step:
+
+| distance to the goal falls in | real motion | DINOv2 | encoder | base denoiser | action denoiser |
+|---|---|---|---|---|---|
+| Bridge | 50% (53% at every 4th frame) | 55% | 56% | 75% | 53% |
+| PointMaze | 60% (58% at every 4th frame) | 52% | 72% | 78% | 64% |
+
+The real gripper and ball approach their final position in only about half of the steps, so these videos cannot test
+goal-directed motion; the base denoiser's high values come from a video that does not follow the real one.
+
 The 100-clip tables are in [`results/report/tables.md`](results/report/tables.md), with a guide to each figure in
 [`results/report/README.md`](results/report/README.md). The six-video numbers are in
-[`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv), and those of the shared-PCA and distance-to-goal figures
-([`pca_shared_bridge.png`](results/pca/pca_shared_bridge.png), [`pca_shared_maze.png`](results/pca/pca_shared_maze.png))
-in [`results/pca/pca_shared_numbers.csv`](results/pca/pca_shared_numbers.csv). The executed notebook with every output
+[`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv) and
+[`results/pca/pca_shared_numbers.csv`](results/pca/pca_shared_numbers.csv). The executed notebook with every output
 is [`results/pipeline.ipynb`](results/pipeline.ipynb).
 
 ## Layout
