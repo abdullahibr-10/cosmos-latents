@@ -7,6 +7,7 @@ exp1/        encoder output of the real clip; raw-pixel reference; example paths
 exp2/, exp3/ denoiser output vs the real clip; curvature along the denoising steps; example paths
 comparison/  all latents side by side
 tables.md    every table
+README.md    what each figure shows, with the main numbers
 """
 
 import argparse
@@ -155,8 +156,8 @@ def load_generated(d, keep=()):
                 rho_gen=spearman_distance(gen, st),
                 path_real=clip_mean(turn_angles(zr[nc:L])),
                 path_final=clip_mean(turn_angles(zg[nc:L])),
-                shape=ls,
-                shape_real=(ls[0], len(zr), ls[2], ls[3]),
+                shape=(ls[0], L - nc + 1, ls[2], ls[3]),
+                shape_real=(ls[0], L - nc + 1, ls[2], ls[3]),
                 x0=None,
                 sigmas=None,
                 state_xy=x["state"][:, :2],
@@ -419,6 +420,7 @@ def main():
         "clips: exp1 %d, exp2 %d, exp3 %d, pixel reference %d", len(e1), len(gen["exp2"]), len(gen["exp3"]), len(pix)
     )
 
+    notes = {}
     md = [
         "# Latents of Cosmos-Predict2.5-2B on Bridge\n",
         "Turn angle: angle between consecutive steps of the latent path (0 straight, 90 unrelated, >90 partly "
@@ -463,6 +465,7 @@ def main():
                     rhos=[pix[n]["rho"] for n in pn],
                 )
             )
+        notes["exp1"] = dict(shape=t1[0][1], clips=t1[0][2], mean=t1[0][4])
         write_csv(os.path.join(dirs["exp1"], "exp1_table1_summary.csv"), STATS_HEADER, t1)
         md += ["## Exp 1: VAE encoder output\n", "### Table 1.1 Summary\n", md_table(STATS_HEADER, t1)]
         fig_rows(rows, dirs["exp1"], "exp1_fig1_curvature", "Exp 1 · VAE encoder output of the real Bridge clip")
@@ -580,6 +583,18 @@ def main():
             ]
         ]
         write_csv(os.path.join(dirs[k], f"{k}_table2_vs_real_clip.csv"), t2h, t2)
+        notes[k] = dict(
+            shape=t1[0][1],
+            clips=int(ok.sum()),
+            guidance=e[names[0]]["guidance"],
+            gen=t1[0][4],
+            real=t1[1][4],
+            r=t2[0][1],
+            g=t2[0][2],
+            diff=t2[0][3],
+            share=t2[0][4],
+            p=p,
+        )
         md += [
             f"## Exp {num}: {meta['model']} output ({meta['given']}, guidance {e[names[0]]['guidance']:g})\n",
             f"### Table {num}.1 Summary\n",
@@ -606,13 +621,16 @@ def main():
             fig_denoising(
                 path, dirs[k], f"{k}_fig3_denoising_steps", f"Exp {num} · curvature along the denoising steps"
             )
-            t3h = ["step", "sigma", "mean angle (deg)", "95% CI"]
+            t3h = ["recorded estimate", "sigma", "mean angle (deg)", "95% CI"]
             t3 = [[j, float(sig[j]), float(mean[j]), float(ci[j])] for j in range(K)] + [
                 ["final", 0.0, path["final"], np.nan]
             ]
             write_csv(os.path.join(dirs[k], f"{k}_table3_denoising_steps.csv"), t3h, t3)
             md += [
                 f"### Table {num}.3 Curvature of the clean-latent estimate along the denoising steps\n",
+                "One row per recorded estimate, from pure noise to the output, on the generated latent frames only "
+                "(without the conditioning frame), so the final row differs slightly from Table "
+                f"{num}.1.\n",
                 md_table(t3h, t3),
             ]
 
@@ -688,7 +706,63 @@ def main():
         md += ["## All latents\n", md_table(STATS_HEADER, crow)]
     with open(os.path.join(out, "tables.md"), "w") as fh:
         fh.write("\n".join(md))
+    with open(os.path.join(out, "README.md"), "w") as fh:
+        fh.write(readme(notes))
     log.info("report in %s", out)
+
+
+def readme(notes: dict) -> str:
+    """results/report/README.md: what each file shows, with the numbers of this run."""
+    lines = [
+        "# Report: what each file shows\n",
+        "Three latents were taken out of Cosmos-Predict2.5-2B for the same Bridge clips. Each is a sequence of latent "
+        "frames over time; every figure asks how straight that sequence moves (turn angle between consecutive steps: "
+        "0 straight, 90 unrelated, >90 partly turning back). All numbers are in `tables.md`. This file is written by "
+        "`scripts/report.py`.\n",
+        "Colours: blue = encoder output of the real clip, orange = base denoiser output, aqua = action denoiser "
+        "output, grey = raw pixels (reference only).\n",
+    ]
+    if "exp1" in notes:
+        n = notes["exp1"]
+        lines += [
+            "## exp1/  VAE encoder output of the real clip\n",
+            f"Latent shape {n['shape']}, {n['clips']} clips, mean turn angle {n['mean']:.1f} deg.\n",
+            "- `exp1_fig1_curvature`: distribution of turn angles of the encoder output (left) and how well latent "
+            "distances follow the arm (right); raw pixels of the same frames as a reference row.",
+            "- `exp1_fig2_pixel_reference`: mean turn angle of the encoder output next to the raw video measured the "
+            "same way, to judge whether the encoder adds or removes curvature.",
+            "- `exp1_fig3_examples`: three clips: the gripper path from the dataset and the encoder output's path "
+            "(2-D view).\n",
+        ]
+    titles = {
+        "exp2": "base 2B denoiser output, given first frame + instruction text",
+        "exp3": "action-conditioned denoiser output, given first frame + real robot actions",
+    }
+    for k, title in titles.items():
+        if k not in notes:
+            continue
+        n = notes[k]
+        lines += [
+            f"## {k}/  {title}\n",
+            f"Latent shape {n['shape']} (the latent frames the real clip also has), {n['clips']} clips, guidance "
+            f"{n['guidance']:g}. Mean turn angle over all angles: output {n['gen']:.1f} deg, encoder output of the "
+            f"real clip on the same frames {n['real']:.1f} deg. Mean of clip means: {n['r']:.1f} -> {n['g']:.1f} deg "
+            f"({n['diff']:+.1f} deg), output straighter in {n['share']} of clips, Wilcoxon p = {n['p']:.2g}.\n",
+            f"- `{k}_fig1_curvature`: turn angles and arm-tracking of the denoiser output next to the encoder output "
+            "of the real clip over the same frames.",
+            f"- `{k}_fig2_vs_real_clip`: one dot per clip, real (x) vs denoiser output (y); below the diagonal = the "
+            "output is straighter for that clip.",
+            f"- `{k}_fig3_denoising_steps`: during sampling the model keeps estimating the finished latent; this is "
+            "the turn angle of the recorded estimates from pure noise (left) to finished (right), on the generated "
+            "latent frames only.",
+            f"- `{k}_fig4_examples`: three clips: gripper path, and the real vs generated latent paths (2-D view).\n",
+        ]
+    lines += [
+        "## comparison/\n",
+        "- `comparison_fig1_all_latents`: the three latents (encoder output, base denoiser output, action denoiser "
+        "output) and raw pixels in one figure.",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":

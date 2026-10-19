@@ -6,11 +6,11 @@ which holds when feasible trajectories are close to straight. This project measu
 on robot videos at three points of the model, and compares them with the DINOv2 features used in
 *Temporal Straightening for Latent Planning* on the same videos.
 
-| stage | checkpoint | input |
-|---|---|---|
-| encoder output (Exp 1) | Wan2.1 VAE of `2B/post-trained` | real Bridge clip |
-| base denoiser output (Exp 2) | `2B/post-trained` | frame 0 + the clip's instruction |
-| action denoiser output (Exp 3) | `robot/action-cond` | frame 0 + the clip's robot actions |
+| stage | checkpoint | input | resolution, frames |
+|---|---|---|---|
+| encoder output (Exp 1) | Wan2.1 VAE of `2B/post-trained` | real Bridge clip | 256×320, up to 49 (13 latent) |
+| base denoiser output (Exp 2) | `2B/post-trained` | frame 0 + the clip's instruction | 704×1280, 93 (24 latent) |
+| action denoiser output (Exp 3) | `robot/action-cond` | frame 0 + the clip's robot actions | 256×320, 13 (4 latent) |
 
 NVIDIA's repository is used unmodified at tag `v1.5.1`, through its own `Video2WorldInference` class.
 
@@ -24,18 +24,22 @@ the turn angle between consecutive steps $`v_t = z_{t+1} - z_t`$:
 ```
 
 0° is a straight path, 90° means consecutive steps are unrelated, above 90° the path partly turns back. A second
-measure, ρ, is the Spearman correlation between latent distance and end-effector distance over all frame pairs.
+measure, ρ, is the Spearman correlation between latent distance and end-effector distance over all pairs of
+latent frames.
 
 ## Results
 
-100 Bridge clips (IRASim split), 35 sampling steps, guidance 3 for the base model and 0 for the action model:
+100 Bridge clips (IRASim split), 35 sampling steps, guidance 3 for the base model and 0 for the action model.
+Each denoiser output is compared with the encoder output of the same real clip at the denoiser's resolution and on the
+same latent frames (Exp 2: 704×1280, the 4 to 20 latent frames the clip has; Exp 3: 256×320, 4 latent frames), so these
+references differ from the 110.0° of Exp 1:
 
-| latent | mean turn angle | change vs the real clip's encoder output | ρ |
+| latent | mean turn angle (all angles) | real clip → output, same frames (mean of clip means) | ρ |
 |---|---|---|---|
 | raw pixels, same frames (reference) | 107.3° | | 0.62 |
 | encoder output | 110.0° | | 0.57 |
-| base denoiser output | 104.8° | −1.4° (straighter in 61% of clips, Wilcoxon p = 0.0017) | 0.41 |
-| action denoiser output | 106.9° | −1.0° (straighter in 91% of clips, p = 4.7e−16) | 0.73 |
+| base denoiser output | 104.8° | 105.9° → 104.5°: −1.4°, straighter in 61% of clips (Wilcoxon p = 0.0017) | 0.41 |
+| action denoiser output | 106.9° | 107.9° → 106.9°: −1.0°, straighter in 91% of clips (p = 4.7e−16) | 0.73 |
 
 None of the three latents moves along straight paths. The encoder output is about as curved as the raw pixels, and
 the denoisers straighten their output only slightly. On the same videos, the Cosmos encoder output is about as curved
@@ -44,8 +48,12 @@ as the DINOv2 features the paper starts from (Bridge 110° vs 102°, PointMaze 1
 ![PCA comparison on Bridge](results/pca/pca_bridge.png)
 ![PCA comparison on PointMaze](results/pca/pca_maze.png)
 
-All tables are in [`results/report/tables.md`](results/report/tables.md), the figures in [`results/`](results), and the
-executed notebook with every output in [`results/pipeline.ipynb`](results/pipeline.ipynb).
+The 100-clip tables are in [`results/report/tables.md`](results/report/tables.md), with a guide to each figure in
+[`results/report/README.md`](results/report/README.md). The six-video numbers are in
+[`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv), and those of the shared-PCA and distance-to-goal figures
+([`pca_shared_bridge.png`](results/pca/pca_shared_bridge.png), [`pca_shared_maze.png`](results/pca/pca_shared_maze.png))
+in [`results/pca/pca_shared_numbers.csv`](results/pca/pca_shared_numbers.csv). The executed notebook with every output
+is [`results/pipeline.ipynb`](results/pipeline.ipynb).
 
 ## Layout
 
@@ -74,13 +82,15 @@ Marvin (University of Bonn), from a login node:
 ```bash
 bash setup/01_workspace.sh
 bash setup/02_env.sh            # clones cosmos-predict2.5 v1.5.1, builds its cu128 environment with uv
-huggingface-cli login           # accept the license of nvidia/Cosmos-Predict2.5-2B first
-bash setup/03_download.sh       # checkpoints, Bridge, PointMaze
+(source setup/activate.sh && huggingface-cli login)   # accept the licenses of nvidia/Cosmos-Predict2.5-2B and
+                                                      # the facebook/jepa-wms dataset first
+bash setup/03_download.sh       # DiT checkpoints, Bridge, PointMaze
 bash jobs/submit.sh jobs/smoke.sbatch
 ```
 
 `setup/activate.sh` sets up the environment for interactive use and jobs. Inside a job it copies the environment,
 NVIDIA's repo and this project to node-local disk first, since importing from Lustre stalls on small random reads.
+It leaves the shell in NVIDIA's repository, which the inference code expects as its working directory.
 
 ## Running
 
@@ -105,18 +115,20 @@ python $PROJECT_DIR/scripts/report.py $RESULTS_DIR            # -> $RESULTS_DIR/
 python $PROJECT_DIR/scripts/pca_figures.py $RESULTS_DIR/pca    # -> $RESULTS_DIR/pca
 ```
 
-Every script skips outputs that already exist with the same guidance, so a job can be resubmitted after a time-out.
+The experiment scripts (`exp1_encoder.py`, `exp_denoiser.py`, `pca_paths.py`) skip outputs that already exist (for
+the denoisers, with the same guidance), so a job can be resubmitted after a time-out.
 
 Notebook: `bash jobs/submit.sh jobs/notebook.sbatch` starts JupyterLab on an A100 node; the job log prints the SSH
 tunnel and the URL. The notebook reads the results above and replays in a few minutes once they are up to date.
 
-Tests: `python -m pytest` from the repository root.
+Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
 ## Implementation notes
 
 - **Denoiser estimates.** The checkpoints are rectified-flow models. `X0Recorder` wraps
-  `get_velocity_fn_from_batch` and stores the clean-latent estimate $`x_0 = x_t - \sigma v`$ at each sampling step, the
-  same quantity the scheduler computes internally, without modifying the repo. Here $`\sigma`$ is the noise level.
+  `get_velocity_fn_from_batch` and stores the clean-latent estimate $`x_0 = x_t - \sigma v`$, with
+  $`\sigma`$ = timestep / 1000 the noise level, without modifying the repo. It records every model call for the action
+  model and every 5th for the base model (`--record-every`).
 - **Action rollouts.** `robot/action-cond` generates 13 frames per call. The PCA comparison chains four calls as
   `examples/action_conditioned.py` does, each starting from the last decoded frame of the previous call.
 - **Guidance.** The action model is sampled with guidance 0, as in NVIDIA's benchmark of this checkpoint
@@ -129,7 +141,11 @@ Tests: `python -m pytest` from the repository root.
 
 ## Limitations
 
-- One sample per clip (seed 0) and 100 clips; Exp 3 sees 4 latent frames per clip, so 2 turn angles.
+- One sample per clip and 100 clips; Exp 3 sees 4 latent frames per clip, so 2 turn angles.
+- Every clip is sampled with seed 0, so all clips of an experiment start from the same noise. The Wilcoxon p-values
+  treat the clips as independent; a rerun with one seed per clip would show whether the small straightening holds.
+- In the six-video comparison the encoder output is computed at 256×320 and the base denoiser works at 704×1280, so
+  their turn angles are not directly comparable; the 100-clip comparison matches resolution and frames.
 - Bridge clips are upscaled for the base model's 704×1280.
 - PointMaze actions are mapped onto the arm's x-y translation for the action model, which was trained on Bridge only.
 - On PointMaze only a small ball moves, so the first latent frame (frame 0 encoded alone) dominates the 2-D view of

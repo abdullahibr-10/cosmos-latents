@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
 #SBATCH --time=03:00:00
-# Latent paths for the PCA comparison: 3 Bridge clips and 3 PointMaze episodes (~1 h).
+# Latent paths for the PCA comparison: 3 Bridge clips and 3 PointMaze episodes (about 75 min).
 #   bash jobs/submit.sh jobs/pca_paths.sbatch
 set -euo pipefail
 unset SLURM_EXPORT_ENV

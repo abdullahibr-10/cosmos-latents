@@ -1,6 +1,6 @@
 """Access to Cosmos-Predict2.5 through the repo's own inference class, without modifying the repo.
 
-Latents are returned exactly as the model holds them (scaled by sigma_data):
+Latents are returned exactly as the model holds them (normalised by the VAE's per-channel mean and std):
     pixel clip [3, T, H, W]  ->  latent [16, 1 + (T - 1) // 4, H / 8, W / 8]
 """
 
@@ -21,8 +21,11 @@ ACTION_CONFIG = "cosmos_predict2/_src/predict2/action/configs/action_conditioned
 ACTION_GUIDANCE = 0.0
 
 
-def load_pipeline(model_name: str, offload: bool = False, offload_text_encoder: bool = False):
-    """`model_name` as on the repo's CLI, e.g. "2B/post-trained" or "robot/action-cond"."""
+def load_pipeline(model_name: str):
+    """`model_name` as on the repo's CLI ("2B/post-trained", "2B/robot/action-cond"); the "2B/" prefix is optional.
+
+    Sampling goes through `generate`, not the repo's `generate_vid2world`, so the DiT and the tokenizer stay on the GPU;
+    `generate` moves the text encoder to the CPU once the embeddings exist."""
     from cosmos_predict2._src.predict2.inference.video2world import Video2WorldInference
     from cosmos_predict2.config import MODEL_CHECKPOINTS, MODEL_KEYS
 
@@ -33,9 +36,6 @@ def load_pipeline(model_name: str, offload: bool = False, offload_text_encoder: 
         ckpt_path=ckpt.s3.uri,
         s3_credential_path="",
         context_parallel_size=1,
-        offload_diffusion_model=offload,
-        offload_text_encoder=offload or offload_text_encoder,
-        offload_tokenizer=offload,
     )
     if "action" in model_name:
         kwargs["config_file"] = ACTION_CONFIG
