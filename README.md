@@ -5,6 +5,7 @@ Gradient-based planning in a learned latent space relies on Euclidean distance t
 which holds when feasible trajectories are close to straight. This project measures the curvature of Cosmos latents
 on robot videos at three points of the model in two ways: turn angles over 100 Bridge clips, and a PCA view of the paths
 of six videos (Bridge and PointMaze), next to the DINOv2 features used in *Temporal Straightening for Latent Planning*.
+A third part encodes clean trajectories of the Wall environment, the setting of that paper's Figure 1, with DINOv2.
 
 | stage | checkpoint | input | resolution, frames |
 |---|---|---|---|
@@ -105,6 +106,37 @@ The 100-clip tables are in [`results/report/tables.md`](results/report/tables.md
 [`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv). The executed notebook with every output is
 [`results/pipeline.ipynb`](results/pipeline.ipynb).
 
+### DINOv2 on clean Wall trajectories
+
+The Wall environment of DINO-WM (`wall_single`: two rooms joined by a door) is the setting of Figure 1 of *Temporal
+Straightening for Latent Planning*. DINOv2 ViT-S/14 (CLS token, the paper's preprocessing) encodes two sets of
+trajectories:
+
+- **Drawn.** The three trajectories of that figure: from the left room through the door to the right room, on
+  straight lines at constant speed, 30 frames each. They are drawn with the Wall renderer of the paper's code. Drawn
+  at the dot positions measured in dataset frames, this renderer reproduces the stored frames to 0.12 grey levels of
+  255 (printed by the script).
+- **Dataset.** Four clean stretches selected with `scripts/wall_select.py`: trajectory 1751 frames 0 to 18, 1443
+  frames 0 to 18, 928 frames 0 to 18 and 984 frames 23 to 41. The dot's position is measured in every frame.
+
+Each figure shows the trajectories in the arena and the DINOv2 vectors of their frames on the first two principal
+components of these frames. All paths of a figure share this one view; nothing is moved, turned or scaled per path.
+
+![DINOv2 on the drawn Wall trajectories](results/wall/wall_pca_rendered.png)
+![DINOv2 on the selected dataset stretches](results/wall/wall_pca_dataset.png)
+
+| mean over the paths | turn angle of the dot | DINOv2, 384-D | DINOv2, in the 2-D view | path variance in the view |
+|---|---|---|---|---|
+| drawn (3 paths) | 2° | 105° | 86° | 74% |
+| dataset (4 paths) | 19° | 92° | 68° | 73% |
+
+- The drawn dot moves on straight lines, but DINOv2 turns 105° per step on average: consecutive steps partly turn
+  back. The curvature is in the features, not in the motion.
+- The doorway frames make a large loop in the view, and the first and last frames of each path lie close together,
+  although the dot crosses the whole arena.
+
+The numbers of every path are in [`results/wall/wall_pca_numbers.csv`](results/wall/wall_pca_numbers.csv).
+
 ## Layout
 
 ```
@@ -119,7 +151,8 @@ src/cosmos_latents/
   dino.py                 DINOv2 CLS features with the paper's preprocessing
   pca.py, figures.py      2-D views and figure style
   comparison.py           trajectories of the PCA comparison
-scripts/                  exp1_encoder, exp_denoiser (Exp 2/3), report, pca_paths, pca_figures
+scripts/                  exp1_encoder, exp_denoiser (Exp 2/3), report, pca_paths, pca_figures,
+                          wall_select and wall_pca (Wall environment)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above
@@ -171,6 +204,16 @@ the denoisers, with the same guidance), so a job can be resubmitted after a time
 Notebook: `bash jobs/submit.sh jobs/notebook.sbatch` starts JupyterLab on an A100 node; the job log prints the SSH
 tunnel and the URL. The notebook reads the results above and replays in a few minutes once they are up to date.
 
+Wall: the data is `wall/wall_single.zip` of the `facebook/jepa-wms` dataset on Hugging Face, unpacked into
+`$DATA_DIR/wall_single`. Both scripts run on the CPU of a login node and write into `$RESULTS_DIR/wall`; the first
+`wall_select.py` run measures the dot in every frame of the dataset (10 to 20 minutes, cached):
+
+```bash
+source setup/activate.sh
+python $PROJECT_DIR/scripts/wall_select.py --show 1751:0-18 1443:0-18 928:0-18 984:23-41   # selected stretches
+python $PROJECT_DIR/scripts/wall_pca.py                                                    # the two Wall figures
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
 ## Implementation notes
@@ -200,3 +243,5 @@ Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 - PointMaze actions are mapped onto the arm's x-y translation for the action model, which was trained on Bridge only.
 - On PointMaze only a small ball moves, so the first latent frame (frame 0 encoded alone) dominates the 2-D view of
   the encoder and base denoiser paths.
+- Wall: DINOv2 (CLS token) only so far; the Cosmos encoder on the same frames needs a GPU run. Each Wall figure has its
+  own PCA, fit on its own frames, so the axes of the two figures cannot be compared.
