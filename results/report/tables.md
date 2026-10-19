@@ -28,7 +28,7 @@ Turn angle: angle between consecutive steps of the latent path (0 straight, 90 u
 
 | latent | shape (C x T x H x W) | clips | angles | mean angle (deg) | median (deg) | mean cos | rho mean |
 |---|---|---|---|---|---|---|---|
-| base denoiser output | 16 x 24 x 88 x 160 | 100 | 717 | 104.8 | 105.4 | -0.255 | 0.405 |
+| base denoiser output | 16 x 4-20 x 88 x 160 | 100 | 717 | 104.8 | 105.4 | -0.255 | 0.405 |
 | encoder output of the real clip, same frames | 16 x 4-20 x 88 x 160 | 100 | 717 | 106.4 | 107.1 | -0.279 | 0.549 |
 
 ### Table 2.2 Output vs real clip, per-clip means
@@ -39,7 +39,9 @@ Turn angle: angle between consecutive steps of the latent path (0 straight, 90 u
 
 ### Table 2.3 Curvature of the clean-latent estimate along the denoising steps
 
-| step | sigma | mean angle (deg) | 95% CI |
+One row per recorded estimate, from pure noise to the output, on the generated latent frames only (without the conditioning frame), so the final row differs slightly from Table 2.1.
+
+| recorded estimate | sigma | mean angle (deg) | 95% CI |
 |---|---|---|---|
 | 0 | 0.995 | 79.3 | 3.4 |
 | 1 | 0.988 | 75.4 | 1.9 |
@@ -68,7 +70,9 @@ Turn angle: angle between consecutive steps of the latent path (0 straight, 90 u
 
 ### Table 3.3 Curvature of the clean-latent estimate along the denoising steps
 
-| step | sigma | mean angle (deg) | 95% CI |
+One row per recorded estimate, from pure noise to the output, on the generated latent frames only (without the conditioning frame), so the final row differs slightly from Table 3.1.
+
+| recorded estimate | sigma | mean angle (deg) | 95% CI |
 |---|---|---|---|
 | 0 | 0.999 | 105.9 | 1.4 |
 | 1 | 0.993 | 106.0 | 1.4 |
@@ -113,5 +117,5 @@ Turn angle: angle between consecutive steps of the latent path (0 straight, 90 u
 |---|---|---|---|---|---|---|---|
 | raw pixels of the real clip | 3 x T x 256 x 320 | 100 | 692 | 107.3 | 105.9 | -0.291 | 0.622 |
 | Exp 1: encoder output | 16 x 4-13 x 32 x 40 | 100 | 692 | 110.0 | 109.7 | -0.338 | 0.566 |
-| Exp 2: base denoiser output | 16 x 24 x 88 x 160 | 100 | 717 | 104.8 | 105.4 | -0.255 | 0.405 |
+| Exp 2: base denoiser output | 16 x 4-20 x 88 x 160 | 100 | 717 | 104.8 | 105.4 | -0.255 | 0.405 |
 | Exp 3: action denoiser output | 16 x 4 x 32 x 40 | 100 | 200 | 106.9 | 107.1 | -0.289 | 0.730 |
