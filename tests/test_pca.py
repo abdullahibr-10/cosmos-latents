@@ -1,7 +1,22 @@
 import numpy as np
 import pytest
 
-from cosmos_latents.pca import path_pca, project_2d, shared_view
+from cosmos_latents.pca import fit_view, path_pca, project, project_2d, shared_view, variance_in_view
+
+
+def test_fit_view_keeps_shapes_in_its_plane():
+    rng = np.random.default_rng(6)
+    basis = np.linalg.qr(rng.normal(size=(40, 2)))[0].T
+    cloud = rng.normal(size=(500, 2)) * [3.0, 1.0] @ basis + 7.0
+    mean, components, share = fit_view(cloud)
+    assert share.sum() == pytest.approx(1.0) and share[0] > share[1]
+    line = np.outer(np.linspace(-1, 1, 9), basis[0]) + 7.0
+    P = project(line, mean, components)
+    d = lambda a: np.linalg.norm(a[:, None] - a[None], axis=-1)  # noqa: E731
+    np.testing.assert_allclose(d(P), d(line), atol=1e-9)  # a path in the plane keeps its shape
+    assert variance_in_view(line, components) == pytest.approx(1.0)
+    off = np.outer(np.linspace(-1, 1, 9), np.linalg.qr(rng.normal(size=(40, 3)))[0][:, 2])
+    assert variance_in_view(off + line, components) < 1.0
 
 
 def test_straight_path_lies_on_pc1():

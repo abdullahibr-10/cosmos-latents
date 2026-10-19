@@ -24,6 +24,35 @@ def project_2d(paths: list[np.ndarray]) -> list[np.ndarray]:
     return shared_view(paths)[0]
 
 
+def fit_view(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """First two principal components of the rows of X, for example every frame of many trajectories of one
+    environment, so that several paths can be drawn in one 2-D view that none of them chose.
+
+    Returns the mean [D], the components [2, D] and the share of the variance of X on each of them [2]. The sign of
+    each component is fixed so that its largest score over X is positive.
+    """
+    X = X.astype(np.float64)
+    mean = X.mean(0)
+    U, S, Vt = np.linalg.svd(X - mean, full_matrices=False)
+    components = Vt[:2].copy()
+    for i in range(len(components)):
+        scores = U[:, i] * S[i]
+        if scores[np.abs(scores).argmax()] < 0:
+            components[i] *= -1
+    return mean, components, S[:2] ** 2 / max((S**2).sum(), 1e-30)
+
+
+def project(z: np.ndarray, mean: np.ndarray, components: np.ndarray) -> np.ndarray:
+    """Points [T, D] -> their coordinates [T, 2] in a view from `fit_view`."""
+    return (z.astype(np.float64) - mean) @ components.T
+
+
+def variance_in_view(z: np.ndarray, components: np.ndarray) -> float:
+    """Share of a path's own variance (around its mean) that lies in the plane of the view."""
+    X = z.astype(np.float64) - z.mean(0)
+    return float(((X @ components.T) ** 2).sum() / max((X**2).sum(), 1e-30))
+
+
 def path_pca(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """One path on its own first two principal components: centred, projected, nothing else.
 

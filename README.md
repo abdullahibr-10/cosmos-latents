@@ -73,13 +73,21 @@ can look smooth when the path is not straight: a random walk in many dimensions 
 arc on its own first two components. A zig-zag in the view goes with turn angles above 90°, where each step partly
 undoes the step before.
 
-| mean turn angle, 3 videos | DINOv2, every frame | DINOv2, every 4th frame | encoder | base denoiser | action denoiser |
-|---|---|---|---|---|---|
-| Bridge | 100° | 102° | 110° | 104° | 108° |
-| PointMaze | 108° | 115° | 109° | 91° | 108° |
+| mean turn angle, 3 videos | Bridge | PointMaze |
+|---|---|---|
+| real motion, every frame | 38° | 26° |
+| real motion, every 4th frame | 85° | 77° |
+| DINOv2, every frame | 100° | 108° |
+| DINOv2, every 4th frame | 102° | 115° |
+| Cosmos encoder output | 110° | 109° |
+| Cosmos base denoiser output | 104° | 91° |
+| Cosmos action denoiser output | 108° | 108° |
 
-Cosmos has one latent frame per 4 video frames, so compare it with DINOv2 at every 4th frame. On the same videos the
-Cosmos encoder output is about as curved as DINOv2: more on Bridge, a little less on PointMaze.
+The real motion is smooth from frame to frame (26° to 38°), but DINOv2 turns 100° to 108° on the same frames, also on
+the rendered PointMaze scenes without camera noise. So the zig-zag of the DINOv2 paths comes from the features, not
+from the motion. Cosmos has one latent frame per 4 video frames, so compare it with every 4th frame: there the motion
+itself turns 77° to 85°, and the Cosmos encoder output is about as curved as DINOv2, more on Bridge and a little less
+on PointMaze.
 
 ![PCA comparison on Bridge](results/pca/pca_bridge.png)
 ![PCA comparison on PointMaze](results/pca/pca_maze.png)
