@@ -24,19 +24,49 @@ def project_2d(paths: list[np.ndarray]) -> list[np.ndarray]:
     return shared_view(paths)[0]
 
 
-def path_view(z: np.ndarray) -> tuple[np.ndarray, float]:
-    """One path on its own first two principal components, translated to start at the origin, rotated to end on
-    the positive x axis and scaled to unit extent. A straight path maps onto the x axis.
+def fit_view(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """First two principal components of the rows of X, for example every frame of many trajectories of one
+    environment, so that several paths can be drawn in one 2-D view that none of them chose.
 
-    Returns the 2-D points and the share of the path's variance the two components keep.
+    Returns the mean [D], the components [2, D] and the share of the variance of X on each of them [2]. The sign of
+    each component is fixed so that its largest score over X is positive.
+    """
+    X = X.astype(np.float64)
+    mean = X.mean(0)
+    U, S, Vt = np.linalg.svd(X - mean, full_matrices=False)
+    components = Vt[:2].copy()
+    for i in range(len(components)):
+        scores = U[:, i] * S[i]
+        if scores[np.abs(scores).argmax()] < 0:
+            components[i] *= -1
+    return mean, components, S[:2] ** 2 / max((S**2).sum(), 1e-30)
+
+
+def project(z: np.ndarray, mean: np.ndarray, components: np.ndarray) -> np.ndarray:
+    """Points [T, D] -> their coordinates [T, 2] in a view from `fit_view`."""
+    return (z.astype(np.float64) - mean) @ components.T
+
+
+def variance_in_view(z: np.ndarray, components: np.ndarray) -> float:
+    """Share of a path's own variance (around its mean) that lies in the plane of the view."""
+    X = z.astype(np.float64) - z.mean(0)
+    return float(((X @ components.T) ** 2).sum() / max((X**2).sum(), 1e-30))
+
+
+def path_pca(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One path on its own first two principal components: centred, projected, nothing else.
+
+    Returns the 2-D scores [T, 2] and the share of the path's variance on PC1 and on PC2. The sign of each component
+    is fixed so that its largest score is positive (the sign of a principal component is arbitrary).
     """
     X = z.astype(np.float64) - z.mean(0)
-    _, S, Vt = np.linalg.svd(X, full_matrices=False)
-    P = X @ Vt[:2].T
-    kept = float((S[:2] ** 2).sum() / max((S**2).sum(), 1e-30))
-    P -= P[0]
-    end = P[-1]
-    if np.linalg.norm(end) > 1e-9 * max(np.abs(P).max(), 1e-30):
-        c, s = end / np.linalg.norm(end)
-        P = P @ np.array([[c, -s], [s, c]])
-    return P / max(np.abs(P).max(), 1e-30), kept
+    U, S, _ = np.linalg.svd(X, full_matrices=False)
+    P = np.zeros((len(X), 2))
+    k = min(2, len(S))
+    P[:, :k] = U[:, :k] * S[:k]
+    for i in range(k):
+        if P[np.abs(P[:, i]).argmax(), i] < 0:
+            P[:, i] *= -1
+    share = np.zeros(2)
+    share[:k] = S[:k] ** 2 / max((S**2).sum(), 1e-30)
+    return P, share

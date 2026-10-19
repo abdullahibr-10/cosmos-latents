@@ -1,26 +1,48 @@
 import numpy as np
 import pytest
 
-from cosmos_latents.pca import path_view, project_2d, shared_view
+from cosmos_latents.pca import fit_view, path_pca, project, project_2d, shared_view, variance_in_view
 
 
-def test_straight_path_lies_on_the_x_axis():
-    z = np.outer(np.linspace(0, 1, 7), np.random.default_rng(1).normal(size=20))
-    P, kept = path_view(z)
-    np.testing.assert_allclose(P[0], 0.0, atol=1e-12)
+def test_fit_view_keeps_shapes_in_its_plane():
+    rng = np.random.default_rng(6)
+    basis = np.linalg.qr(rng.normal(size=(40, 2)))[0].T
+    cloud = rng.normal(size=(500, 2)) * [3.0, 1.0] @ basis + 7.0
+    mean, components, share = fit_view(cloud)
+    assert share.sum() == pytest.approx(1.0) and share[0] > share[1]
+    line = np.outer(np.linspace(-1, 1, 9), basis[0]) + 7.0
+    P = project(line, mean, components)
+    d = lambda a: np.linalg.norm(a[:, None] - a[None], axis=-1)  # noqa: E731
+    np.testing.assert_allclose(d(P), d(line), atol=1e-9)  # a path in the plane keeps its shape
+    assert variance_in_view(line, components) == pytest.approx(1.0)
+    off = np.outer(np.linspace(-1, 1, 9), np.linalg.qr(rng.normal(size=(40, 3)))[0][:, 2])
+    assert variance_in_view(off + line, components) < 1.0
+
+
+def test_straight_path_lies_on_pc1():
+    w = np.random.default_rng(1).normal(size=20)
+    z = np.outer(np.linspace(0, 1, 7), w)
+    P, share = path_pca(z)
     np.testing.assert_allclose(P[:, 1], 0.0, atol=1e-9)
-    assert P[-1, 0] == pytest.approx(1.0)
-    assert kept == pytest.approx(1.0)
+    np.testing.assert_allclose(np.abs(np.diff(P[:, 0])), np.linalg.norm(w) / 6)  # raw scale, evenly spaced
+    np.testing.assert_allclose(share, [1.0, 0.0], atol=1e-12)
 
 
-def test_planar_path_keeps_all_variance_and_unit_extent():
+def test_planar_path_keeps_its_shape_and_all_variance():
     t = np.linspace(0, np.pi, 9)
     basis = np.linalg.qr(np.random.default_rng(2).normal(size=(30, 2)))[0].T
-    z = np.c_[np.cos(t), np.sin(t)] @ basis
-    P, kept = path_view(z)
-    assert kept == pytest.approx(1.0)
-    assert np.abs(P).max() == pytest.approx(1.0)
-    assert abs(P[-1, 1]) < 1e-9 and P[-1, 0] > 0
+    xy = np.c_[np.cos(t), np.sin(t)]
+    P, share = path_pca(xy @ basis + 5.0)
+    assert share.sum() == pytest.approx(1.0)
+    d = lambda a: np.linalg.norm(a[:, None] - a[None], axis=-1)  # noqa: E731
+    np.testing.assert_allclose(d(P), d(xy), atol=1e-9)  # only centred and rotated or mirrored
+
+
+def test_component_signs_do_not_depend_on_the_input_sign():
+    z = np.random.default_rng(5).normal(size=(10, 6))
+    P, _ = path_pca(z)
+    Q, _ = path_pca(-z)
+    np.testing.assert_allclose(P, Q, atol=1e-9)
 
 
 def test_joint_projection_splits_back_per_path():

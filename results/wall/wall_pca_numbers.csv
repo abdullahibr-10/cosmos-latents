@@ -1,0 +1,8 @@
+figure,path,points,dot_turn_angle_deg,dino_turn_angle_deg,dino_turn_angle_in_view_deg,dino_variance_in_view_pct
+wall_pca_rendered,"top left to top right, through the door",30,2.6,105.4,89.5,73.4
+wall_pca_rendered,"straight across, through the door",30,0.0,103.2,86.0,75.8
+wall_pca_rendered,"bottom left to bottom right, through the door",30,2.6,105.7,83.7,72.4
+wall_pca_dataset,"trajectory 1751, frames 0 to 18",19,20.3,91.7,68.6,72.5
+wall_pca_dataset,"trajectory 1443, frames 0 to 18",19,18.5,95.5,73.6,78.9
+wall_pca_dataset,"trajectory 928, frames 0 to 18",19,20.1,86.6,63.6,73.4
+wall_pca_dataset,"trajectory 984, frames 23 to 41",19,17.1,95.5,66.5,67.3

@@ -63,19 +63,31 @@ gripper travel among the 100 above, and 3 PointMaze episodes (DINO-WM data, ever
 DINOv2 ViT-S/14 gives one point per frame (CLS token). The Cosmos stages give one point per latent frame, 13 per
 video; the action model is chained over four calls.
 
-Each path gets its own PCA. It is centred, projected on its first two principal components, moved to start at the
-circle, turned to end on the dashed line, and scaled to size 1, so a straight path lies on the dashed line. "2-D keeps"
-under each panel is the share of the path's variance that the view shows. The turn angle is still computed in the full
-space; the picture shows the shape, the angle is the measurement. One PCA per path, because the Bridge clips are
-different scenes: a PCA over all of them would mostly separate the scenes.
+The videos are independent, so each path gets its own PCA and its own panel: one row per video, one column per
+path. A panel shows the path on its first two principal components, with raw axes at equal scale; the path is not
+moved, turned or scaled. The first column is the real gripper or ball position, to show how straight the motion itself
+is. The axis labels give the share of the path's variance on PC1 and PC2.
 
-| mean turn angle, 3 videos | DINOv2, every frame | DINOv2, every 4th frame | encoder | base denoiser | action denoiser |
-|---|---|---|---|---|---|
-| Bridge | 100° | 102° | 110° | 104° | 108° |
-| PointMaze | 108° | 115° | 109° | 91° | 108° |
+The turn angle is computed in the full space: the picture shows the shape, the angle is the measurement. A 2-D view
+can look smooth when the path is not straight: a random walk in many dimensions (turn angle 90°) looks like a smooth
+arc on its own first two components. A zig-zag in the view goes with turn angles above 90°, where each step partly
+undoes the step before.
 
-Cosmos has one latent frame per 4 video frames, so compare it with DINOv2 at every 4th frame. On the same videos the
-Cosmos encoder output is about as curved as DINOv2: more on Bridge, a little less on PointMaze.
+| mean turn angle, 3 videos | Bridge | PointMaze |
+|---|---|---|
+| real motion, every frame | 38° | 26° |
+| real motion, every 4th frame | 85° | 77° |
+| DINOv2, every frame | 100° | 108° |
+| DINOv2, every 4th frame | 102° | 115° |
+| Cosmos encoder output | 110° | 109° |
+| Cosmos base denoiser output | 104° | 91° |
+| Cosmos action denoiser output | 108° | 108° |
+
+The real motion is smooth from frame to frame (26° to 38°), but DINOv2 turns 100° to 108° on the same frames, also on
+the rendered PointMaze scenes without camera noise. So the zig-zag of the DINOv2 paths comes from the features, not
+from the motion. Cosmos has one latent frame per 4 video frames, so compare it with every 4th frame: there the motion
+itself turns 77° to 85°, and the Cosmos encoder output is about as curved as DINOv2, more on Bridge and a little less
+on PointMaze.
 
 ![PCA comparison on Bridge](results/pca/pca_bridge.png)
 ![PCA comparison on PointMaze](results/pca/pca_maze.png)
@@ -88,24 +100,10 @@ Cosmos encoder output is about as curved as DINOv2: more on Bridge, a little les
   The base denoiser's 91° does not mean a straighter path: its ball barely moves after the second step. The action
   model receives the ball motion as arm actions, which it was never trained on, and its ball stays near the start.
 
-A second figure per dataset ([`pca_shared_bridge.png`](results/pca/pca_shared_bridge.png),
-[`pca_shared_maze.png`](results/pca/pca_shared_maze.png)) uses one PCA for the three videos of each encoder and plots
-the squared distance of each point to the last one, relative to the start. A planner that follows this distance needs
-it to fall at every step:
-
-| distance to the goal falls in | real motion | DINOv2 | encoder | base denoiser | action denoiser |
-|---|---|---|---|---|---|
-| Bridge | 50% (53% at every 4th frame) | 55% | 56% | 75% | 53% |
-| PointMaze | 60% (58% at every 4th frame) | 52% | 72% | 78% | 64% |
-
-The real gripper and ball approach their final position in only about half of the steps, so these videos cannot test
-goal-directed motion; the base denoiser's high values come from a video that does not follow the real one.
-
 The 100-clip tables are in [`results/report/tables.md`](results/report/tables.md), with a guide to each figure in
 [`results/report/README.md`](results/report/README.md). The six-video numbers are in
-[`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv) and
-[`results/pca/pca_shared_numbers.csv`](results/pca/pca_shared_numbers.csv). The executed notebook with every output
-is [`results/pipeline.ipynb`](results/pipeline.ipynb).
+[`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv). The executed notebook with every output is
+[`results/pipeline.ipynb`](results/pipeline.ipynb).
 
 ## Layout
 
