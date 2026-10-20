@@ -10,7 +10,7 @@ normalise), then resized to --dino-size 196, which gives 14 x 14 patches. --toke
 (384 numbers per frame, the appendix's choice for its PCA plots) and the patch tokens (196 x 384, what DINO-WM plans
 with); by default both, so every figure comes twice (suffix _cls196, _patch196).
 
-    wall_pca_rendered   three trajectories like the paper's: from the left room through the door to the right room
+    wall_pca_drawn      three trajectories like the paper's: from the left room through the door to the right room
                         at constant speed, 30 frames each, drawn with the Wall renderer of the paper's code
                         (env/wall/envs/wall.py: Gaussian dot of std 1.7 px, black walls, resized to the frame size)
     wall_pca_dataset    the approved stretches of the Wall dataset, frames as stored
@@ -24,7 +24,7 @@ frame is from the first, as a share of that largest distance (100% means the pat
 wall_pca_numbers.csv, and wall_pca_features.npz with the positions and, for every feature type, every plotted path on
 all its principal components (a lossless copy; also of finer and full-length versions of the paths, for checks).
 
-    python scripts/wall_pca.py --data $DATA_DIR/wall_single --out $RESULTS_DIR/wall
+    python scripts/wall_pca.py --data $DATA_DIR/wall_single --out $RESULTS_DIR/wall/pca
 
 With --stages DIR the same two sets go through the Cosmos stages as well (jobs/wall_stages.sbatch runs all of it on a
 GPU). The clips need 1 + 4k frames for the Cosmos encoder: --stage-frames for the drawn paths (49, so 13 latent
@@ -39,10 +39,10 @@ and last frame of the inputs and of the generated videos, and writes wall_stages
 with every path on all its principal components (a lossless copy). Once the Cosmos outputs exist, the second run needs
 no GPU.
 
-    python scripts/wall_pca.py --stages $RESULTS_DIR/wall_stages --samples-only
-    python scripts/pca_paths.py base --out $RESULTS_DIR/wall_stages
-    python scripts/pca_paths.py action --out $RESULTS_DIR/wall_stages
-    python scripts/wall_pca.py --stages $RESULTS_DIR/wall_stages
+    python scripts/wall_pca.py --stages $RESULTS_DIR/wall/stages --samples-only
+    python scripts/pca_paths.py base --out $RESULTS_DIR/wall/stages
+    python scripts/pca_paths.py action --out $RESULTS_DIR/wall/stages
+    python scripts/wall_pca.py --stages $RESULTS_DIR/wall/stages
 """
 
 import argparse
@@ -71,7 +71,7 @@ log = logging.getLogger("wall_pca")
 # the four stretches approved for the Wall study (scripts/wall_select.py --show)
 SELECTED = ["1751:0-18", "1443:0-18", "928:0-18", "984:23-41"]
 # trajectories of the paper's Figure 1, read off its original-space panel: corners in arena pixels (x, y from the top)
-RENDERED = {
+DRAWN = {
     "top left to top right, through the door": [(9, 13), (32, 30), (56, 13)],
     "straight across, through the door": [(9, 30), (32, 30), (56, 30)],
     "bottom left to bottom right, through the door": [(9, 47), (32, 30), (56, 47)],
@@ -97,7 +97,7 @@ COSMOS = ("enc", "base", "action")
 
 def drawn_paths(start_x: float, end_x: float) -> dict[str, list[tuple[float, float]]]:
     """The three drawn paths with their first corner at x = start_x and their last at x = end_x (heights unchanged)."""
-    return {name: [(start_x, c[0][1]), *c[1:-1], (end_x, c[-1][1])] for name, c in RENDERED.items()}
+    return {name: [(start_x, c[0][1]), *c[1:-1], (end_x, c[-1][1])] for name, c in DRAWN.items()}
 
 
 def parse(items: list[str]) -> list[tuple[int, int, int]]:
@@ -163,7 +163,7 @@ def check_renderer(stored: list[np.ndarray], positions: list[np.ndarray], wall_x
         best,
     )
     if errors[best] > 8:
-        log.warning("the rendered frames differ from the stored ones; the rendered figure is not like the dataset")
+        log.warning("the rendered frames differ from the stored ones; the drawn figure is not like the dataset")
     return best, errors[best]
 
 
@@ -356,7 +356,7 @@ def make_samples(args, wall_x: float, door_y: float) -> list[Sample]:
     size = stored[0].shape[1]
     common = dict(dataset="wall", prompt=WALL_PROMPT, fit="pad", stride=1)
     samples = []
-    for k, (name, corners) in enumerate(RENDERED.items(), 1):
+    for k, (name, corners) in enumerate(DRAWN.items(), 1):
         xy = along(corners, args.stage_frames)
         frames = render(xy, wall_x, door_y, size, mode)
         samples.append(Sample(id=f"wall_drawn_{k}", source="drawn", label=name, frames=frames, pos=xy, **common))
@@ -598,9 +598,9 @@ def _groups(rows: list[dict]) -> dict:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=os.path.join(os.environ.get("DATA_DIR", ""), "wall_single"))
-    ap.add_argument("--out", default=os.path.join(os.environ.get("RESULTS_DIR", "."), "wall"))
+    ap.add_argument("--out", default=os.path.join(os.environ.get("RESULTS_DIR", "."), "wall", "pca"))
     ap.add_argument("--paths", nargs="+", default=SELECTED, metavar="ID:FIRST-LAST", help="dataset frames to draw")
-    ap.add_argument("--frames", type=int, default=30, help="frames per rendered trajectory (the paper: 30)")
+    ap.add_argument("--frames", type=int, default=30, help="frames per drawn trajectory (the paper: 30)")
     ap.add_argument("--tokens", nargs="+", choices=["cls", "patch"], default=["cls", "patch"], help="DINOv2 features")
     ap.add_argument("--dino-size", type=int, default=196, help="image side DINOv2 sees (the paper's model: 196)")
     ap.add_argument(
@@ -654,14 +654,14 @@ def main():
     mode, error = check_renderer(stored, measured, wall_x, door_y)
     saved.update({"render_mode": np.array(mode), "render_error": np.array(error), "dino_size": args.dino_size})
     size = stored[0].shape[1]
-    rendered, fine_frames = [], []
+    clips, fine_frames = [], []
     for k, (name, corners) in enumerate(drawn_paths(*args.drawn_x).items()):
         xy, fine = along(corners, args.frames), along(corners, 2 * args.frames)
-        rendered.append({"label": name, "xy": xy, "frames": render(xy, wall_x, door_y, size, mode)})
+        clips.append({"label": name, "xy": xy, "frames": render(xy, wall_x, door_y, size, mode)})
         fine_frames.append(render(fine, wall_x, door_y, size, mode))
-        saved.update({f"rendered__{k}__xy": xy, f"rendered__{k}__xy_fine": fine})
+        saved.update({f"drawn__{k}__xy": xy, f"drawn__{k}__xy_fine": fine})
 
-    rows, compare = [], {"rendered": {}, "dataset": {}}
+    rows, compare = [], {"drawn": {}, "dataset": {}}
     tag = f"_{args.tag}" if args.tag else ""
     for tokens in args.tokens:
         embed = load_dino(args.device, tokens)
@@ -670,15 +670,15 @@ def main():
             return dino_features(frames, embed, args.device, args.batch, args.dino_size)
 
         z_episodes = [dino(v) for v in episodes]
-        drawn = [dict(p, z=dino(p["frames"])) for p in rendered]
+        drawn = [dict(p, z=dino(p["frames"])) for p in clips]
         stretches = [dict(p, z=z[p["span"][0] : p["span"][1] + 1]) for p, z in zip(dataset, z_episodes)]
-        compare["rendered"][tokens], compare["dataset"][tokens] = drawn, stretches
+        compare["drawn"][tokens], compare["dataset"][tokens] = drawn, stretches
         label = {"cls": "CLS token", "patch": "patch tokens"}[tokens] + f", {args.dino_size} px"
         suffix = f"_{tokens}{args.dino_size}{tag}"
         head = f"Wall: three trajectories through the door, {args.frames} frames each, rendered as in the dataset"
         rows += [
             dict(r, features=label)
-            for r in draw(f"wall_pca_rendered{suffix}", head, drawn, wall_x, door_y, args.out, label)
+            for r in draw(f"wall_pca_drawn{suffix}", head, drawn, wall_x, door_y, args.out, label)
         ]
         head = "Wall: the four selected stretches of the dataset"
         rows += [
@@ -687,8 +687,8 @@ def main():
         ]
         # every path on all its principal components: exact distances and angles, small enough to send
         for key, zs in (
-            ("rendered", [p["z"] for p in drawn]),
-            ("rendered_fine", [dino(v) for v in fine_frames]),
+            ("drawn", [p["z"] for p in drawn]),
+            ("drawn_fine", [dino(v) for v in fine_frames]),
             ("dataset", [p["z"] for p in stretches]),
             ("episodes", z_episodes),
         ):
@@ -696,7 +696,7 @@ def main():
             saved[f"{tokens}__{key}__points"] = np.array([len(z) for z in zs])
 
     for key, title in (
-        ("rendered", f"Wall: the three drawn trajectories, CLS token and patch tokens ({args.dino_size} px)"),
+        ("drawn", f"Wall: the three drawn trajectories, CLS token and patch tokens ({args.dino_size} px)"),
         ("dataset", f"Wall: the four dataset stretches, CLS token and patch tokens ({args.dino_size} px)"),
     ):
         if len(compare[key]) > 1:
@@ -729,7 +729,7 @@ def main():
             r["dot_x_at_farthest"],
             r["last_frame_distance_pct"],
         )
-    log.info("figures wall_pca_{rendered,dataset}_<tokens><size>.png and numbers in %s", args.out)
+    log.info("figures wall_pca_{drawn,dataset}_<tokens><size>.png and numbers in %s", args.out)
 
 
 if __name__ == "__main__":

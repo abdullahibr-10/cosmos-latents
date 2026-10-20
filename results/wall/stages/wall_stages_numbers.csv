@@ -1,0 +1,36 @@
+figure,path,stage,points,points_shown,dot_turn_angle_deg,turn_angle_deg,turn_angle_without_first_point_deg,turn_angle_every_4th_frame_deg,turn_angle_shown_deg,turn_angle_in_view_deg,variance_in_view_pct,doorway_point,farthest_point,last_point_distance_pct
+wall_drawn_stages,"top left to top right, through the door","DINOv2, CLS token",49,49,1.5,82.9,83.5,101.6,82.9,73.9,71.2,24,24,28.3
+wall_drawn_stages,"straight across, through the door","DINOv2, CLS token",49,49,0.0,78.9,79.5,82.1,78.9,55.1,68.9,23,23,29.8
+wall_drawn_stages,"bottom left to bottom right, through the door","DINOv2, CLS token",49,49,1.5,82.1,82.5,113.1,82.1,70.1,70.2,24,24,29.2
+wall_drawn_stages,"top left to top right, through the door","DINOv2, patch tokens",49,49,1.5,68.1,68.4,92.3,68.1,20.3,36.6,24,23,85.9
+wall_drawn_stages,"straight across, through the door","DINOv2, patch tokens",49,49,0.0,60.4,60.6,82.3,60.4,17.4,54.7,23,23,95.5
+wall_drawn_stages,"bottom left to bottom right, through the door","DINOv2, patch tokens",49,49,1.5,68.9,68.9,94.7,68.9,23.9,36.3,24,23,92.0
+wall_drawn_stages,"top left to top right, through the door",Cosmos encoder,13,10,1.5,97.7,101.6,,106.9,55.2,21.1,6,10,95.8
+wall_drawn_stages,"straight across, through the door",Cosmos encoder,13,10,0.0,91.9,95.5,,100.9,43.1,30.0,6,8,95.9
+wall_drawn_stages,"bottom left to bottom right, through the door",Cosmos encoder,13,10,1.5,97.7,101.7,,107.2,57.1,20.8,6,10,96.4
+wall_drawn_stages,"top left to top right, through the door",Cosmos base denoiser,13,10,1.5,87.1,87.7,,85.9,17.2,73.5,6,12,100.0
+wall_drawn_stages,"straight across, through the door",Cosmos base denoiser,13,10,0.0,82.6,84.0,,84.0,16.8,75.2,6,12,100.0
+wall_drawn_stages,"bottom left to bottom right, through the door",Cosmos base denoiser,13,10,1.5,85.1,85.8,,84.1,17.6,76.0,6,12,100.0
+wall_drawn_stages,"top left to top right, through the door",Cosmos action denoiser,13,10,1.5,101.0,102.2,,102.4,65.7,9.8,6,6,74.2
+wall_drawn_stages,"straight across, through the door",Cosmos action denoiser,13,10,0.0,97.1,98.0,,98.5,64.3,40.5,6,12,100.0
+wall_drawn_stages,"bottom left to bottom right, through the door",Cosmos action denoiser,13,10,1.5,99.0,99.9,,100.8,63.6,44.6,6,12,100.0
+wall_data_stages,"trajectory 1751, frames 0 to 16","DINOv2, CLS token",17,17,21.5,87.8,89.2,97.3,87.8,66.0,72.5,4,3,46.4
+wall_data_stages,"trajectory 1443, frames 0 to 16","DINOv2, CLS token",17,17,18.3,93.8,93.1,118.4,93.8,66.2,71.6,7,7,32.5
+wall_data_stages,"trajectory 928, frames 0 to 16","DINOv2, CLS token",17,17,20.7,83.1,83.7,111.6,83.1,64.4,67.9,7,7,38.5
+wall_data_stages,"trajectory 984, frames 23 to 39","DINOv2, CLS token",17,17,17.6,97.9,95.2,95.2,97.9,63.6,60.8,10,10,35.2
+wall_data_stages,"trajectory 1751, frames 0 to 16","DINOv2, patch tokens",17,17,21.5,76.8,77.1,95.6,76.8,30.1,55.4,4,15,99.0
+wall_data_stages,"trajectory 1443, frames 0 to 16","DINOv2, patch tokens",17,17,18.3,80.5,80.7,106.6,80.5,32.9,59.5,7,15,96.7
+wall_data_stages,"trajectory 928, frames 0 to 16","DINOv2, patch tokens",17,17,20.7,73.3,73.9,103.1,73.3,18.0,61.5,7,15,99.4
+wall_data_stages,"trajectory 984, frames 23 to 39","DINOv2, patch tokens",17,17,17.6,82.8,81.7,95.0,82.8,37.9,42.9,10,10,93.5
+wall_data_stages,"trajectory 1751, frames 0 to 16",Cosmos encoder,5,4,21.5,72.8,81.5,,81.5,33.3,81.4,1,4,100.0
+wall_data_stages,"trajectory 1443, frames 0 to 16",Cosmos encoder,5,4,18.3,78.6,87.2,,87.2,44.8,85.3,2,4,100.0
+wall_data_stages,"trajectory 928, frames 0 to 16",Cosmos encoder,5,4,20.7,77.2,86.5,,86.5,44.3,87.4,2,4,100.0
+wall_data_stages,"trajectory 984, frames 23 to 39",Cosmos encoder,5,4,17.6,79.2,87.4,,87.4,54.1,76.5,3,4,100.0
+wall_data_stages,"trajectory 1751, frames 0 to 16",Cosmos base denoiser,5,4,21.5,80.4,86.9,,86.9,49.8,63.7,1,4,100.0
+wall_data_stages,"trajectory 1443, frames 0 to 16",Cosmos base denoiser,5,4,18.3,90.2,95.3,,95.3,56.9,80.0,2,4,100.0
+wall_data_stages,"trajectory 928, frames 0 to 16",Cosmos base denoiser,5,4,20.7,89.0,94.1,,94.1,57.0,81.8,2,4,100.0
+wall_data_stages,"trajectory 984, frames 23 to 39",Cosmos base denoiser,5,4,17.6,87.8,92.5,,92.5,57.2,80.1,3,4,100.0
+wall_data_stages,"trajectory 1751, frames 0 to 16",Cosmos action denoiser,5,4,21.5,101.0,105.4,,105.4,70.5,53.2,1,4,100.0
+wall_data_stages,"trajectory 1443, frames 0 to 16",Cosmos action denoiser,5,4,18.3,101.3,107.5,,107.5,70.0,50.4,2,4,100.0
+wall_data_stages,"trajectory 928, frames 0 to 16",Cosmos action denoiser,5,4,20.7,96.6,101.7,,101.7,61.8,63.7,2,4,100.0
+wall_data_stages,"trajectory 984, frames 23 to 39",Cosmos action denoiser,5,4,17.6,102.3,106.0,,106.0,71.9,51.7,3,3,99.0

@@ -6,7 +6,7 @@
 #SBATCH --mem=128G
 #SBATCH --time=03:00:00
 # The Wall trajectories (3 drawn, 4 from the dataset) through DINOv2 and the three Cosmos stages, then the figures in
-# $RESULTS_DIR/wall_stages (about an hour). Outputs that exist are kept, so the job can be resubmitted.
+# $RESULTS_DIR/wall/stages (about an hour). Outputs that exist are kept, so the job can be resubmitted.
 #   bash jobs/submit.sh jobs/wall_stages.sbatch
 set -euo pipefail
 unset SLURM_EXPORT_ENV
@@ -15,7 +15,7 @@ echo "$SLURM_JOB_NAME $SLURM_JOB_ID on $(hostname)"
 source "$SLURM_SUBMIT_DIR/setup/activate.sh"
 trap 'stop_monitor; rm -rf "${LOCAL_STAGE:-/nonexistent}"' EXIT
 start_monitor
-out="$RESULTS_DIR/wall_stages"
+out="$RESULTS_DIR/wall/stages"
 python "$PROJECT_DIR/scripts/wall_pca.py" --stages "$out" --samples-only
 for stage in base action; do
   python "$PROJECT_DIR/scripts/pca_paths.py" "$stage" --out "$out" ${EXTRA:-}
