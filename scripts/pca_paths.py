@@ -8,16 +8,21 @@
                                                                     <out>/cosmos/<id>.action.npz
 
 Each stage runs in its own process (one checkpoint per process, as in the repo's inference scripts) and skips videos
-whose output exists with the same guidance. PointMaze actions are the ball's displacement in the arm's x-y
-translation, scaled to the Bridge clips' median step; the action model was not trained on this.
+whose output exists with the same guidance. PointMaze and Wall actions are the ball's or dot's displacement in the
+arm's x-y translation, scaled to the median step of Bridge clips (the set's own, or 100 clips from their annotations
+when the set has none); the action model was not trained on this.
 
     python scripts/pca_paths.py select --out $RESULTS_DIR/pca
     python scripts/pca_paths.py base   --out $RESULTS_DIR/pca
     python scripts/pca_paths.py action --out $RESULTS_DIR/pca
+
+The base and action stages also run on the Wall clips that scripts/wall_pca.py --stages writes
+(jobs/wall_stages.sbatch).
 """
 
 import argparse
 import glob
+import json
 import logging
 import os
 
@@ -38,7 +43,7 @@ from cosmos_latents.cosmos import (
     pixel_frames,
     planar_actions,
 )
-from cosmos_latents.data import is_current, load_samples, select_bridge, select_maze
+from cosmos_latents.data import is_current, list_bridge, load_samples, select_bridge, select_maze
 from cosmos_latents.video import latent_length, to_model_video
 
 log = logging.getLogger("pca_paths")
@@ -91,7 +96,7 @@ def stage_base(args):
 
 def stage_action(args):
     samples = load_samples(os.path.join(args.out, "videos"))
-    actions = action_inputs(samples)
+    actions = action_inputs(samples, args.data, args.bridge_pool)
     samples = pending(args.out, samples, "action", args.guidance_action)
     if not samples:
         return
@@ -112,21 +117,45 @@ def stage_action(args):
         log.info("%s: action denoiser %s", s.id, tuple(z.shape))
 
 
-def action_inputs(samples) -> dict[str, np.ndarray]:
-    """Bridge: the clip's own actions. PointMaze: ball displacement mapped onto the Bridge clips' step size."""
+PLANAR = ("maze", "wall")  # 2-D motion, given to the action model as the arm's x-y translation
+
+
+def action_inputs(samples, data_dir: str | None = None, pool: int = 100) -> dict[str, np.ndarray]:
+    """Bridge: the clip's own actions. PointMaze and Wall: the ball's or dot's displacement, scaled so that its median
+    step equals the median step of the Bridge clips in the set, or of `pool` Bridge clips if the set has none."""
     actions = {s.id: bridge_actions(s.state, s.gripper) for s in samples if s.dataset == "bridge"}
-    if not actions:
-        return {s.id: np.zeros((len(s.frames) - 1, 7), np.float32) for s in samples}
-    bridge = np.concatenate(list(actions.values()))
+    planar = [s for s in samples if s.dataset in PLANAR]
+    if not planar:
+        return actions
+    bridge = np.concatenate(list(actions.values())) if actions else bridge_reference(data_dir, pool)
     bridge_step = float(np.median(np.linalg.norm(bridge[:, :3], axis=1)))
     gripper = float(np.median(bridge[:, 6]))
-    maze = [s for s in samples if s.dataset == "maze"]
-    if maze:
-        moves = np.concatenate([np.linalg.norm(np.diff(s.pos, axis=0), axis=1) for s in maze])
-        maze_step = float(np.median(moves[moves > 0])) if (moves > 0).any() else 1.0
-        for s in maze:
-            actions[s.id] = planar_actions(s.pos, bridge_step / maze_step, gripper)
+    for name in PLANAR:
+        group = [s for s in planar if s.dataset == name]
+        if not group:
+            continue
+        moves = np.concatenate([np.linalg.norm(np.diff(s.pos, axis=0), axis=1) for s in group])
+        step = float(np.median(moves[moves > 0])) if (moves > 0).any() else 1.0
+        log.info("%s: median step %.3g, mapped onto the Bridge median step %.3g", name, step, bridge_step)
+        for s in group:
+            actions[s.id] = planar_actions(s.pos, bridge_step / step, gripper)
     return actions
+
+
+def bridge_reference(data_dir: str | None, pool: int) -> np.ndarray:
+    """Arm actions of `pool` Bridge clips of the experiments' list, from their annotations (no video is read)."""
+    if not data_dir:
+        raise SystemExit("planar actions need Bridge clips for their step size: set DATA_DIR or --data")
+    out = []
+    for _, ann in list_bridge(data_dir, pool, seed=0, split="train"):
+        with open(ann) as fh:
+            meta = json.load(fh)
+        state, gripper = meta.get("state", []), meta.get("continuous_gripper_state", [])
+        if len(state) > 1 and len(gripper) == len(state):
+            out.append(bridge_actions(np.asarray(state, np.float64), np.asarray(gripper, np.float64)))
+    if not out:
+        raise SystemExit(f"no Bridge annotation with states under {data_dir}")
+    return np.concatenate(out)
 
 
 def output_path(out: str, sample_id: str, stage: str) -> str:
