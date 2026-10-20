@@ -42,6 +42,16 @@ def fit_view(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return mean, components, S[:2] ** 2 / max((S**2).sum(), 1e-30)
 
 
+def all_scores(X: np.ndarray) -> np.ndarray:
+    """The rows of X on all their principal components [N, rank]: a rotation of the centred rows, so every distance,
+    step and angle between them is kept with at most N numbers per row (a compact, lossless copy of a short path)."""
+    X = X.astype(np.float64)
+    U, S, _ = np.linalg.svd(X - X.mean(0), full_matrices=False)
+    tol = S[0] * 1e-12 if len(S) else 0.0
+    keep = (tol < S) if tol > 0 else np.zeros(len(S), bool)
+    return U[:, keep] * S[keep]
+
+
 def project(z: np.ndarray, mean: np.ndarray, components: np.ndarray) -> np.ndarray:
     """Points [T, D] -> their coordinates [T, 2] in a view from `fit_view`."""
     return (z.astype(np.float64) - mean) @ components.T

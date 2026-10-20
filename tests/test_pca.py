@@ -1,7 +1,17 @@
 import numpy as np
 import pytest
 
-from cosmos_latents.pca import fit_view, path_pca, project, project_2d, shared_view, variance_in_view
+from cosmos_latents.metrics import turn_angles
+from cosmos_latents.pca import all_scores, fit_view, path_pca, project, project_2d, shared_view, variance_in_view
+
+
+def test_all_scores_keep_distances_and_angles():
+    z = np.cumsum(np.random.default_rng(7).normal(size=(12, 500)), axis=0)
+    s = all_scores(z)
+    assert s.shape[1] <= len(z)
+    d = lambda a: np.linalg.norm(a[:, None] - a[None], axis=-1)  # noqa: E731
+    np.testing.assert_allclose(d(s), d(z), rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(turn_angles(s), turn_angles(z), atol=1e-6)
 
 
 def test_fit_view_keeps_shapes_in_its_plane():
