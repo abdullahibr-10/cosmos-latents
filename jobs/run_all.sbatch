@@ -41,11 +41,6 @@ step "Notebook"
 python -m jupyter nbconvert --to notebook --execute "$PROJECT_DIR/notebooks/pipeline.ipynb" \
   --ExecutePreprocessor.timeout=-1 --output-dir "$RESULTS_DIR" --output pipeline.ipynb
 
-dest="$SLURM_SUBMIT_DIR/results"
-step "Copying figures, tables and the executed notebook to $dest"
-(cd "$RESULTS_DIR/report" && find . \( -name '*.png' -o -name '*.csv' -o -name '*.md' \) \
-  -exec install -D -m 644 {} "$dest/report/{}" \;)
-(cd "$RESULTS_DIR/pca" && find . -maxdepth 1 \( -name '*.png' -o -name '*.csv' \) \
-  -exec install -D -m 644 {} "$dest/pca/{}" \;)
-install -m 644 "$RESULTS_DIR/pipeline.ipynb" "$dest/pipeline.ipynb"
+step "Copying figures, tables and the executed notebook to $SLURM_SUBMIT_DIR/results"
+bash "$SLURM_SUBMIT_DIR/jobs/collect_results.sh"
 step "done; review the changes with: git status results"

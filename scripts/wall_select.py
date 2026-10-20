@@ -20,7 +20,7 @@ every step, never steps back, does not stall, and follows the shortest route thr
 least --min-steps frames, or exactly --window). The ranking goes to <out>/wall_candidates.csv, and the best k are
 drawn on the arena next to their frames in <out>/wall_candidates.png.
 
-    python scripts/wall_select.py --data $DATA_DIR/wall_single --out $RESULTS_DIR/wall --k 3
+    python scripts/wall_select.py --data $DATA_DIR/wall_single --out $RESULTS_DIR/wall/select --k 3
     python scripts/wall_select.py ... --check 1392 567     # stored positions vs the dot in the frames
 """
 
@@ -403,7 +403,7 @@ def export(rows: list[dict], xy_all, data: str, path: str) -> None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=os.path.join(os.environ.get("DATA_DIR", ""), "wall_single"))
-    ap.add_argument("--out", default=os.path.join(os.environ.get("RESULTS_DIR", "."), "wall"))
+    ap.add_argument("--out", default=os.path.join(os.environ.get("RESULTS_DIR", "."), "wall", "select"))
     ap.add_argument("--k", type=int, default=3, help="trajectories to keep")
     ap.add_argument("--positions", choices=["frames", "states"], default="frames", help="where positions come from")
     ap.add_argument("--window", type=int, default=0, help="fixed steps per stretch (0: the longest clean stretch)")

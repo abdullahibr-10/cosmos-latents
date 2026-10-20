@@ -1,11 +1,13 @@
 """PCA comparison figures from the output of scripts/pca_paths.py (CPU, a minute or two).
 
-Writes into the same folder, per dataset (bridge, maze):
-    pca_<dataset>          one row per video, one column per path (real motion, DINOv2, the three Cosmos stages),
-                           each path on its own first two principal components with raw axes
-and the numbers in pca_numbers.csv:
+Reads the videos and model outputs in DIR (the --out folder of pca_paths.py) and writes one folder per dataset into
+--out (by default the folder above DIR): bridge/pca and pointmaze/pca, each with
 
-    python scripts/pca_figures.py $RESULTS_DIR/pca
+    pca_<dataset>       one row per video, one column per path (real motion, DINOv2, the three Cosmos stages),
+                        each path on its own first two principal components with raw axes
+    pca_numbers.csv     the numbers of that figure
+
+    python scripts/pca_figures.py $RESULTS_DIR/pca      # -> $RESULTS_DIR/bridge/pca, $RESULTS_DIR/pointmaze/pca
 """
 
 import argparse
@@ -19,6 +21,7 @@ from cosmos_latents.data import load_samples
 from cosmos_latents.figures import DATASETS, pca_comparison, save_figure
 
 log = logging.getLogger("pca_figures")
+FOLDERS = {"bridge": "bridge", "maze": "pointmaze"}  # results folder of each dataset
 
 
 def write_csv(path, rows):
@@ -31,23 +34,30 @@ def write_csv(path, rows):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dir", help="the --out folder of scripts/pca_paths.py")
+    ap.add_argument("--out", help="results folder with one subfolder per dataset (default: the folder above DIR)")
     ap.add_argument("--device", default="cpu")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    src = os.path.abspath(args.dir)
+    root = args.out or os.path.dirname(src)
 
-    samples = load_samples(os.path.join(args.dir, "videos"))
-    paths = load_paths(args.dir, samples, args.device)
-    rows = []
+    samples = load_samples(os.path.join(src, "videos"))
+    paths = load_paths(src, samples, args.device)
+    rows, outs = [], []
     for dataset in DATASETS:
         if any(s.dataset == dataset for s in samples):
+            out = os.path.join(root, FOLDERS[dataset], "pca")
             fig, r = pca_comparison(samples, paths, dataset)
-            save_figure(fig, args.dir, f"pca_{dataset}")
+            save_figure(fig, out, f"pca_{dataset}")
+            write_csv(os.path.join(out, "pca_numbers.csv"), r)
             rows += r
-    write_csv(os.path.join(args.dir, "pca_numbers.csv"), rows)
-    # outputs of the shared-PCA and distance-to-goal figure, which this script no longer makes
-    for old in glob.glob(os.path.join(args.dir, "pca_shared_*")):
-        os.remove(old)
-        log.info("removed %s", old)
+            outs.append(os.path.abspath(out))
+    # figures this script used to write into DIR itself (before the per-dataset folders)
+    if src not in outs:
+        for pattern in ("pca_shared_*", "pca_numbers.csv", *(f"pca_{d}.*" for d in DATASETS)):
+            for old in glob.glob(os.path.join(src, pattern)):
+                os.remove(old)
+                log.info("removed %s", old)
     for r in rows:
         every4 = (
             f"{r['mean_turn_angle_every_4th_frame_deg']}°" if r["mean_turn_angle_every_4th_frame_deg"] != "" else ""
@@ -63,7 +73,7 @@ def main():
             r["pc1_variance_pct"],
             r["pc2_variance_pct"],
         )
-    log.info("figures and tables in %s", args.dir)
+    log.info("figures and numbers in %s", ", ".join(outs))
 
 
 if __name__ == "__main__":

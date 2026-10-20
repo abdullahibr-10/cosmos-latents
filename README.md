@@ -90,8 +90,8 @@ from the motion. Cosmos has one latent frame per 4 video frames, so compare it w
 itself turns 77° to 85°, and the Cosmos encoder output is about as curved as DINOv2, more on Bridge and a little less
 on PointMaze.
 
-![PCA comparison on Bridge](results/pca/pca_bridge.png)
-![PCA comparison on PointMaze](results/pca/pca_maze.png)
+![PCA comparison on Bridge](results/bridge/pca/pca_bridge.png)
+![PCA comparison on PointMaze](results/pointmaze/pca/pca_maze.png)
 
 - **Bridge.** No path is straight. The encoder paths make large bends; the action denoiser follows the real arm, so its
   paths have similar shapes. The base denoiser draws a different arm and motion from frame 0 and the text, so its
@@ -101,10 +101,11 @@ on PointMaze.
   The base denoiser's 91° does not mean a straighter path: its ball barely moves after the second step. The action
   model receives the ball motion as arm actions, which it was never trained on, and its ball stays near the start.
 
-The 100-clip tables are in [`results/report/tables.md`](results/report/tables.md), with a guide to each figure in
-[`results/report/README.md`](results/report/README.md). The six-video numbers are in
-[`results/pca/pca_numbers.csv`](results/pca/pca_numbers.csv). The executed notebook with every output is
-[`results/pipeline.ipynb`](results/pipeline.ipynb).
+The 100-clip tables are in [`results/bridge/turn_angles/tables.md`](results/bridge/turn_angles/tables.md), with a
+guide to each figure in [`results/bridge/turn_angles/README.md`](results/bridge/turn_angles/README.md). The six-video
+numbers are in [`results/bridge/pca/pca_numbers.csv`](results/bridge/pca/pca_numbers.csv) and
+[`results/pointmaze/pca/pca_numbers.csv`](results/pointmaze/pca/pca_numbers.csv). The executed notebook with every
+output is [`results/pipeline.ipynb`](results/pipeline.ipynb).
 
 ### DINOv2 on clean Wall trajectories
 
@@ -122,8 +123,8 @@ trajectories:
 Each figure shows the trajectories in the arena and the DINOv2 vectors of their frames on the first two principal
 components of these frames. All paths of a figure share this one view; nothing is moved, turned or scaled per path.
 
-![DINOv2 on the drawn Wall trajectories](results/wall/wall_pca_rendered.png)
-![DINOv2 on the selected dataset stretches](results/wall/wall_pca_dataset.png)
+![DINOv2 on the drawn Wall trajectories](results/wall/pca/wall_pca_drawn.png)
+![DINOv2 on the selected dataset stretches](results/wall/pca/wall_pca_dataset.png)
 
 | mean over the paths | turn angle of the dot | DINOv2, 384-D | DINOv2, in the 2-D view | path variance in the view |
 |---|---|---|---|---|
@@ -135,14 +136,15 @@ components of these frames. All paths of a figure share this one view; nothing i
 - The doorway frames make a large loop in the view, and the first and last frames of each path lie close together,
   although the dot crosses the whole arena.
 
-The numbers of every path are in [`results/wall/wall_pca_numbers.csv`](results/wall/wall_pca_numbers.csv).
+The numbers of every path are in [`results/wall/pca/wall_pca_numbers.csv`](results/wall/pca/wall_pca_numbers.csv).
 
 ## Layout
 
 ```
 config.sh                 cluster paths and defaults, sourced by everything else
 setup/                    workspace, environment, downloads; activate.sh is sourced by every job
-jobs/                     Slurm jobs (A100); submit.sh adds account and log folder
+jobs/                     Slurm jobs (A100); submit.sh adds account and log folder, collect_results.sh copies
+                          the figures and tables from $RESULTS_DIR into results/
 src/cosmos_latents/
   cosmos.py               model loading, encoding, sampling, chained action rollouts, x0 recorder
   data.py                 Bridge and PointMaze loaders, video selection
@@ -155,7 +157,14 @@ scripts/                  exp1_encoder, exp_denoiser (Exp 2/3), report, pca_path
                           wall_select and wall_pca (Wall environment)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
-results/                  figures and tables of the runs above
+results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
+  bridge/turn_angles/     Exp 1-3: turn angles on 100 Bridge clips (tables.md, README.md, exp1-3, comparison)
+  bridge/pca/             PCA view of the 3 Bridge clips
+  pointmaze/pca/          PCA view of the 3 PointMaze episodes
+  wall/select/            the clean Wall stretches (wall_select)
+  wall/pca/               DINOv2 on the Wall trajectories (wall_pca)
+  wall/stages/            the Wall trajectories through DINOv2 and the three Cosmos stages
+  pipeline.ipynb          the executed notebook
 ```
 
 ## Setup
@@ -194,9 +203,13 @@ bash jobs/submit.sh jobs/exp3_action.sbatch
 bash jobs/submit.sh jobs/pca_paths.sbatch
 
 source setup/activate.sh
-python $PROJECT_DIR/scripts/report.py $RESULTS_DIR            # -> $RESULTS_DIR/report
-python $PROJECT_DIR/scripts/pca_figures.py $RESULTS_DIR/pca    # -> $RESULTS_DIR/pca
+python $PROJECT_DIR/scripts/report.py $RESULTS_DIR            # -> $RESULTS_DIR/bridge/turn_angles
+python $PROJECT_DIR/scripts/pca_figures.py $RESULTS_DIR/pca    # -> $RESULTS_DIR/bridge/pca, pointmaze/pca
+bash $PROJECT_DIR/jobs/collect_results.sh                     # figures and tables -> results/ of this repository
 ```
+
+`$RESULTS_DIR` also keeps the model outputs these figures are made from (`exp1` to `exp3`, `pca` with the six videos,
+`wall/stages/cosmos`); they are not copied.
 
 The experiment scripts (`exp1_encoder.py`, `exp_denoiser.py`, `pca_paths.py`) skip outputs that already exist (for
 the denoisers, with the same guidance), so a job can be resubmitted after a time-out.
@@ -205,14 +218,18 @@ Notebook: `bash jobs/submit.sh jobs/notebook.sbatch` starts JupyterLab on an A10
 tunnel and the URL. The notebook reads the results above and replays in a few minutes once they are up to date.
 
 Wall: the data is `wall/wall_single.zip` of the `facebook/jepa-wms` dataset on Hugging Face, unpacked into
-`$DATA_DIR/wall_single`. Both scripts run on the CPU of a login node and write into `$RESULTS_DIR/wall`; the first
-`wall_select.py` run measures the dot in every frame of the dataset (10 to 20 minutes, cached):
+`$DATA_DIR/wall_single`. Both scripts run on the CPU of a login node and write into `$RESULTS_DIR/wall/select` and
+`$RESULTS_DIR/wall/pca`; the first `wall_select.py` run measures the dot in every frame of the dataset (10 to 20
+minutes, cached):
 
 ```bash
 source setup/activate.sh
 python $PROJECT_DIR/scripts/wall_select.py --show 1751:0-18 1443:0-18 928:0-18 984:23-41   # selected stretches
-python $PROJECT_DIR/scripts/wall_pca.py                                                    # the two Wall figures
+python $PROJECT_DIR/scripts/wall_pca.py                                                    # the Wall figures
 ```
+
+The Cosmos stages on the same trajectories run as one GPU job, `bash jobs/submit.sh jobs/wall_stages.sbatch`, which
+writes into `$RESULTS_DIR/wall/stages`.
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
@@ -243,5 +260,6 @@ Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 - PointMaze actions are mapped onto the arm's x-y translation for the action model, which was trained on Bridge only.
 - On PointMaze only a small ball moves, so the first latent frame (frame 0 encoded alone) dominates the 2-D view of
   the encoder and base denoiser paths.
-- Wall: DINOv2 (CLS token) only so far; the Cosmos encoder on the same frames needs a GPU run. Each Wall figure has its
-  own PCA, fit on its own frames, so the axes of the two figures cannot be compared.
+- Wall: the figures above come from the first DINOv2 run (CLS token, 224 px). The later runs (CLS and patch tokens at
+  196 px, and the Cosmos stages in `results/wall/stages`) are not described here yet. Each Wall figure has its own
+  PCA, fit on its own frames, so the axes of two figures cannot be compared.

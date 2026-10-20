@@ -1,6 +1,6 @@
-"""Tables and figures for Exp 1-3 (CPU).
+"""Tables and figures for Exp 1-3, the turn angles on 100 Bridge clips (CPU).
 
-python scripts/report.py $RESULTS_DIR                 # -> $RESULTS_DIR/report/
+python scripts/report.py $RESULTS_DIR                 # -> $RESULTS_DIR/bridge/turn_angles/
 python scripts/report.py $RESULTS_DIR --no-pixels     # skip the raw-pixel reference (no video decoding)
 
 exp1/        encoder output of the real clip; raw-pixel reference; example paths
@@ -395,7 +395,7 @@ def main():
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     apply_style()
-    out = args.out or os.path.join(args.results, "report")
+    out = args.out or os.path.join(args.results, "bridge", "turn_angles")
     dirs = {k: os.path.join(out, k) for k in ("exp1", "exp2", "exp3", "comparison")}
     for d in dirs.values():
         os.makedirs(d, exist_ok=True)
@@ -712,7 +712,7 @@ def main():
 
 
 def readme(notes: dict) -> str:
-    """results/report/README.md: what each file shows, with the numbers of this run."""
+    """results/bridge/turn_angles/README.md: what each file shows, with the numbers of this run."""
     lines = [
         "# Report: what each file shows\n",
         "Three latents were taken out of Cosmos-Predict2.5-2B for the same Bridge clips. Each is a sequence of latent "
