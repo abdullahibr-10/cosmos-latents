@@ -7,9 +7,11 @@ set -euo pipefail
 src="${RESULTS_DIR:?source setup/activate.sh first}"
 dest="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/results"
 # the result folders, with how deep their figures and tables lie
-declare -A depth=([bridge/turn_angles]=2 [bridge/pca]=1 [pointmaze/pca]=1 [wall/select]=1 [wall/pca]=1 [wall/stages]=1)
+declare -A depth=([bridge/turn_angles]=2 [bridge/pca]=1 [bridge/baseline]=2 [pointmaze/pca]=1 [wall/select]=1
+  [wall/pca]=1 [wall/stages]=1)
 folders=("$@")
-[ ${#folders[@]} -gt 0 ] || folders=(bridge/turn_angles bridge/pca pointmaze/pca wall/select wall/pca wall/stages)
+[ ${#folders[@]} -gt 0 ] ||
+  folders=(bridge/turn_angles bridge/pca bridge/baseline pointmaze/pca wall/select wall/pca wall/stages)
 for f in "${folders[@]}"; do
   [ -n "${depth[$f]:-}" ] || { echo "unknown folder $f; known: ${!depth[*]}" >&2; exit 1; }
   [ -d "$src/$f" ] || { echo "$f: not in $src, skipped"; continue; }

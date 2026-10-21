@@ -154,12 +154,13 @@ src/cosmos_latents/
   pca.py, figures.py      2-D views and figure style
   comparison.py           trajectories of the PCA comparison
 scripts/                  exp1_encoder, exp_denoiser (Exp 2/3), report, pca_paths, pca_figures,
-                          wall_select and wall_pca (Wall environment)
+                          wall_select and wall_pca (Wall environment), bridge_eval and bridge_metrics (baseline)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
   bridge/turn_angles/     Exp 1-3: turn angles on 100 Bridge clips (tables.md, README.md, exp1-3, comparison)
   bridge/pca/             PCA view of the 3 Bridge clips
+  bridge/baseline/        action-conditioned baseline: test episodes, scores of each checkpoint
   pointmaze/pca/          PCA view of the 3 PointMaze episodes
   wall/select/            the clean Wall stretches (wall_select)
   wall/pca/               DINOv2 on the Wall trajectories (wall_pca)
@@ -230,6 +231,17 @@ python $PROJECT_DIR/scripts/wall_pca.py                                         
 
 The Cosmos stages on the same trajectories run as one GPU job, `bash jobs/submit.sh jobs/wall_stages.sbatch`, which
 writes into `$RESULTS_DIR/wall/stages`.
+
+Bridge baseline: NVIDIA's `robot/action-cond` (and later our own training of it) rolled over a fixed list of Bridge
+test episodes and scored with PSNR, SSIM, Latent L2 and FVD, following IRASim's evaluation code, the protocol of the
+Cosmos-Predict2.5 report. The SDXL VAE and the I3D network are fetched once on a login node; the job rolls out and
+scores one checkpoint (see `jobs/bridge_eval.sbatch` for its settings):
+
+```bash
+(source setup/activate.sh && python $PROJECT_DIR/scripts/bridge_metrics.py --download)
+bash jobs/submit.sh jobs/bridge_eval.sbatch RUN=dryrun N=5        # 5 episodes, to check
+bash jobs/submit.sh jobs/bridge_eval.sbatch "SEEDS=0 1 2"          # 100 episodes, 3 seeds
+```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
