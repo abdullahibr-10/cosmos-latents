@@ -47,6 +47,20 @@ def test_frechet_distance():
     assert frechet(x + 2.0, x) == pytest.approx(8 * 4.0, rel=1e-6)  # only the means differ
 
 
+@pytest.mark.parametrize("n, m, d", [(300, 200, 20), (60, 40, 100)])  # more clips than features, and fewer
+def test_frechet_matches_the_matrix_square_root(n, m, d):
+    import scipy.linalg
+
+    rng = np.random.default_rng(2)
+    a = rng.normal(size=(n, d)) @ rng.normal(size=(d, d))
+    b = rng.normal(size=(m, d)) @ rng.normal(size=(d, d)) + 0.5
+    sa, sb = np.cov(a, rowvar=False, bias=True), np.cov(b, rowvar=False, bias=True)
+    root = scipy.linalg.sqrtm(sa @ sb)
+    root = root[0] if isinstance(root, tuple) else root
+    reference = np.square(a.mean(0) - b.mean(0)).sum() + np.trace(sa + sb - 2 * np.real(root))
+    assert frechet(a, b) == pytest.approx(reference, rel=1e-6)
+
+
 def test_clips_and_intervals():
     frames = numbered(24)
     assert [len(c) for c in clips_of(frames, 0)] == [24]

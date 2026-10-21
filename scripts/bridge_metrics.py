@@ -141,13 +141,20 @@ def clips_of(frames: np.ndarray, n: int) -> list[np.ndarray]:
 
 
 def frechet(a: np.ndarray, b: np.ndarray) -> float:
-    """Frechet distance between Gaussians fit to two feature sets [N, D] (population covariance, as stylegan-v)."""
-    import scipy.linalg
+    """Frechet distance between Gaussians fit to two feature sets [N, D] (population covariance, as stylegan-v):
+    |mean_a - mean_b|^2 + tr(Sa) + tr(Sb) - 2 tr(sqrtm(Sa Sb)).
 
-    s1, s2 = np.cov(a, rowvar=False, bias=True), np.cov(b, rowvar=False, bias=True)
-    covmean = scipy.linalg.sqrtm(s1 @ s2)
-    covmean = covmean[0] if isinstance(covmean, tuple) else covmean  # some SciPy versions also return an error
-    return float(np.real(np.square(a.mean(0) - b.mean(0)).sum() + np.trace(s1 + s2 - 2 * covmean)))
+    tr(sqrtm(Sa Sb)) is the sum of the square roots of the eigenvalues of Sa Sb. With fewer clips than features these
+    are the squared singular values of the centred cross products A B^T / sqrt(Na Nb), so an SVD of an [Na, Nb] matrix
+    replaces the matrix square root of a D x D matrix, which is slow and inexact when the covariances are singular."""
+    ca, cb = a - a.mean(0), b - b.mean(0)
+    if min(len(a), len(b)) < a.shape[1]:
+        cross = np.linalg.svd(ca @ cb.T, compute_uv=False).sum() / np.sqrt(len(a) * len(b))
+    else:
+        eig = np.linalg.eigvals((ca.T @ ca / len(a)) @ (cb.T @ cb / len(b)))
+        cross = np.sqrt(np.clip(eig.real, 0, None)).sum()
+    spread = np.square(ca).sum() / len(a) + np.square(cb).sum() / len(b)
+    return float(np.square(a.mean(0) - b.mean(0)).sum() + spread - 2 * cross)
 
 
 class Features:
@@ -161,13 +168,17 @@ class Features:
         return self.features[np.concatenate([self.rows[i] for i in episodes])]
 
 
-def fvd_with_interval(fake: Features, real: Features, n_episodes: int, draws: int, rng) -> tuple[float, float, float]:
+def fvd_with_spread(fake: Features, real: Features, n_episodes: int, draws: int, rng) -> tuple[float, float]:
+    """FVD on all episodes, and its standard deviation over episodes drawn again with replacement. A percentile
+    interval would mislead here: repeated clips make a redrawn set less varied, which raises FVD, so the redrawn
+    values sit above the estimate. Differences between two models on the same redrawn episodes do not have this
+    problem, so models are compared with --compare."""
     every = np.arange(n_episodes)
     value = frechet(fake.take(every), real.take(every))
     if draws == 0:
-        return value, np.nan, np.nan
+        return value, np.nan
     boot = [frechet(fake.take(i), real.take(i)) for i in rng.integers(0, n_episodes, size=(draws, n_episodes))]
-    return value, *np.percentile(boot, [2.5, 97.5])
+    return value, float(np.std(boot))
 
 
 def mean_with_interval(values: np.ndarray, draws: int, rng) -> tuple[float, float, float]:
@@ -244,9 +255,9 @@ def summarize(rows: list[dict], feats: dict[str, Features], episodes: list[str],
         for j, score in enumerate(SCORES):
             row[score], row[f"{score}_lo"], row[f"{score}_hi"] = mean_with_interval(table[:, j], draws, rng)
         if fake is None:  # the real clips against themselves
-            row["fvd"], row["fvd_lo"], row["fvd_hi"] = 0.0, 0.0, 0.0
+            row["fvd"], row["fvd_sd"] = 0.0, 0.0
         else:
-            row["fvd"], row["fvd_lo"], row["fvd_hi"] = fvd_with_interval(fake, feats["gt"], n, fvd_draws, rng)
+            row["fvd"], row["fvd_sd"] = fvd_with_spread(fake, feats["gt"], n, fvd_draws, rng)
         out.append(row)
 
     for method in SEEDED:
@@ -267,11 +278,13 @@ def summarize(rows: list[dict], feats: dict[str, Features], episodes: list[str],
 
 
 def fmt(row: dict, score: str) -> str:
+    if score == "fvd":
+        return f"{row['fvd']:.1f}" + (f" ± {row['fvd_sd']:.1f}" if np.isfinite(row["fvd_sd"]) else "")
     v, lo, hi = row[score], row[f"{score}_lo"], row[f"{score}_hi"]
-    digits = 1 if score == "fvd" else 3 if score in ("ssim", "ssim_rgb", "latent_l2") else 2
+    digits = 3 if score in ("ssim", "ssim_rgb", "latent_l2") else 2
     if not np.isfinite(v):
         return "inf"
-    return f"{v:.{digits}f}" if not np.isfinite(lo) else f"{v:.{digits}f} [{lo:.{digits}f}, {hi:.{digits}f}]"
+    return f"{v:.{digits}f} [{lo:.{digits}f}, {hi:.{digits}f}]"
 
 
 def write_report(run: str, rows: list[dict], summary: list[dict], feats: dict[str, Features], fvd_frames: int):
@@ -292,7 +305,8 @@ def write_report(run: str, rows: list[dict], summary: list[dict], feats: dict[st
     lines = [
         f"# Bridge evaluation: {os.path.basename(os.path.normpath(run))}\n",
         f"{summary[0]['episodes']} test episodes; frame 0 left out; mean [95% bootstrap interval over episodes]. "
-        f"FVD on {'whole rollouts' if fvd_frames == 0 else f'{fvd_frames}-frame clips'}. Written by "
+        f"FVD on {'whole rollouts' if fvd_frames == 0 else f'{fvd_frames}-frame clips'}, ± its spread over redrawn "
+        "episodes (FVD over few clips is biased upwards; compare models with --compare). Written by "
         "`scripts/bridge_metrics.py`.\n",
         "| " + " | ".join(head) + " |",
         "|" + "---|" * len(head),
