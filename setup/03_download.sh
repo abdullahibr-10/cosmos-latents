@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download the two DiT checkpoints, Bridge (IRASim split) and PointMaze (DINO-WM) on a login node. The VAE and
+# Download the DiT checkpoints, Bridge (IRASim split) and PointMaze (DINO-WM) on a login node. The VAE and
 # text-encoder checkpoints are fetched on the first model load (jobs/smoke.sbatch does this), DINOv2 through torch.hub
 # on its first use. Requires `huggingface-cli login` and the accepted license of nvidia/Cosmos-Predict2.5-2B and the
 # gated facebook/jepa-wms dataset.
@@ -14,8 +14,10 @@ import cosmos_predict2._src.imaginaire.utils.checkpoint_db as db
 
 register_checkpoints()
 wanted = {"nvidia/Cosmos-Predict2.5-2B/base/post-trained", "nvidia/Cosmos-Predict2.5-2B/robot/action-cond"}
+# NVIDIA's Bridge training recipe (jobs/bridge_train.sbatch) starts from this one, step 10,000 of a text-to-world run
+start = "308eb96c-c4c0-4a06-9cc1-103a43beff28"
 for cfg in {c.uuid: c for c in db._CHECKPOINTS.values()}.values():
-    if cfg.name in wanted:
+    if cfg.name in wanted or cfg.uuid == start:
         print(cfg.name, "->", cfg.hf.download())
 EOF
 

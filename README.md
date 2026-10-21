@@ -154,13 +154,14 @@ src/cosmos_latents/
   pca.py, figures.py      2-D views and figure style
   comparison.py           trajectories of the PCA comparison
 scripts/                  exp1_encoder, exp_denoiser (Exp 2/3), report, pca_paths, pca_figures,
-                          wall_select and wall_pca (Wall environment), bridge_eval and bridge_metrics (baseline)
+                          wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics and
+                          bridge_train_check (baseline)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
   bridge/turn_angles/     Exp 1-3: turn angles on 100 Bridge clips (tables.md, README.md, exp1-3, comparison)
   bridge/pca/             PCA view of the 3 Bridge clips
-  bridge/baseline/        action-conditioned baseline: test episodes, scores of each checkpoint
+  bridge/baseline/        action-conditioned baseline: test episodes, scores of each checkpoint, training configs
   pointmaze/pca/          PCA view of the 3 PointMaze episodes
   wall/select/            the clean Wall stretches (wall_select)
   wall/pca/               DINOv2 on the Wall trajectories (wall_pca)
@@ -243,6 +244,18 @@ bash jobs/submit.sh jobs/bridge_eval.sbatch RUN=dryrun N=5        # 5 episodes, 
 bash jobs/submit.sh jobs/bridge_eval.sbatch "SEEDS=0 1 2"          # 100 episodes, 3 seeds
 ```
 
+Our own training of the baseline runs NVIDIA's Bridge recipe (`ac_reason_embeddings_rectified_flow_2b_256_320`) on
+the four A100 GPUs of one node, 8 clips per GPU and step. `setup/03_download.sh` fetches the checkpoint it starts
+from. Before training, the job writes the batch arithmetic and every setting that differs from NVIDIA's released run
+to `results/bridge/baseline/training/<NAME>.md`. A second submission continues from the newest checkpoint. The
+evaluation job converts a training checkpoint and compares its scores with those of the released model:
+
+```bash
+bash jobs/submit.sh --partition=sgpu_devel --time=01:00:00 jobs/bridge_train.sbatch NAME=smoke ITERS=200 SAVE=100 SAMPLE_EVERY=100
+bash jobs/submit.sh jobs/bridge_train.sbatch                       # 16,000 steps, as the released model
+bash jobs/submit.sh jobs/bridge_eval.sbatch TRAIN_RUN=2b_bridge_action_conditioned ITER=16000 "SEEDS=0 1 2"
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
 ## Implementation notes
@@ -270,6 +283,8 @@ Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
   their turn angles are not directly comparable; the 100-clip comparison matches resolution and frames.
 - Bridge clips are upscaled for the base model's 704×1280.
 - PointMaze actions are mapped onto the arm's x-y translation for the action model, which was trained on Bridge only.
+- Bridge training: NVIDIA does not give the number of GPUs of its released run, so its batch per optimizer step is
+  unknown. Our run uses 4 GPUs x 8 clips = 32 clips per step; `ACCUM` accumulates more batches per step.
 - On PointMaze only a small ball moves, so the first latent frame (frame 0 encoded alone) dominates the 2-D view of
   the encoder and base denoiser paths.
 - Wall: the figures above come from the first DINOv2 run (CLS token, 224 px). The later runs (CLS and patch tokens at

@@ -346,7 +346,8 @@ def compare(a: str, b: str, draws: int, fvd_draws: int) -> None:
         key=episode_key,
     )
     if not seeds or not eps:
-        raise SystemExit("no common seeds and episodes")
+        log.warning("%s and %s have no episodes and seeds in common; nothing to compare", a, b)
+        return
 
     def table(rows):  # [episodes, scores], mean over the common seeds
         t = np.zeros((len(eps), len(SCORES)))
