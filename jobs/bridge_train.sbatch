@@ -27,7 +27,7 @@ source "$SLURM_SUBMIT_DIR/setup/activate.sh"
 tmp="$(mktemp -d)"
 cleanup() {
   stop_monitor
-  [ -z "${PRUNE_PID:-}" ] || kill "$PRUNE_PID" 2>/dev/null || true
+  [ -z "${PRUNE_PID:-}" ] || { pkill -P "$PRUNE_PID"; kill "$PRUNE_PID"; } 2>/dev/null || true  # loop and its sleep
   rm -rf "${LOCAL_STAGE:-/nonexistent}" "$tmp"
 }
 trap cleanup EXIT
@@ -71,7 +71,9 @@ released=cosmos_predict2p5_2B_reason_embeddings_action_conditioned_rectified_flo
 theirs="$(dryrun released experiment="$released" "~dataloader_train.dataloaders")" \
   || { echo "the config of NVIDIA's released run did not resolve" >&2; theirs=""; }
 python "$PROJECT_DIR/scripts/bridge_train_check.py" "$ours" ${theirs:+--released "$theirs"} --gpus "$gpus" \
-  --out "$RESULTS_DIR/bridge/baseline/training/$name.md"
+  --out "$RESULTS_DIR/bridge/baseline/training/$name.md" --overrides "$tmp/overrides"
+mapfile -t fixes <"$tmp/overrides"  # empty unless the start checkpoint needs another load path
+args+=("${fixes[@]}")
 
 # Only the newest checkpoint is resumed from, so the optimizer state of the older ones is deleted.
 prune() {
@@ -88,8 +90,12 @@ prune
 (while sleep 600; do prune; done) &
 PRUNE_PID=$!
 
+# The recipe compiles the VAE encoder with torch.compile at step 5; this needs Triton to build kernels on the node.
+python -c "import torch; print('torch.compile:', torch.compile(lambda x: x + 1)(torch.zeros(2, device='cuda')).tolist())"
+
 # torch.distributed.run is torchrun; started like this it runs from the node-local copy of the environment.
-python -m torch.distributed.run --standalone --nproc_per_node="$gpus" -m scripts.train --config="$config" -- \
+# cosmos_latents.train is NVIDIA's training script with CPU binding that stays within the job's CPUs.
+python -m torch.distributed.run --standalone --nproc_per_node="$gpus" -m cosmos_latents.train --config="$config" -- \
   "${args[@]}" ${EXTRA:-}
 prune
 du -sh "$ckdir"/iter_* 2>/dev/null || true

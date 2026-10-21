@@ -35,6 +35,12 @@ if [ -n "$NVRTC" ]; then
 else
   echo "no libnvrtc under $SITE/nvidia; set CUDA_HOME" >&2
 fi
+# NVIDIA's distributed setup opens libcudart.so by this unversioned name; the pip wheel has only libcudart.so.12.
+CUDART="$(ls "$SITE"/nvidia/cuda_runtime/lib/libcudart.so.* 2>/dev/null | head -1 || true)"
+if [ -n "$CUDART" ]; then
+  mkdir -p "$VENV/lib/cudart" && ln -sfn "$CUDART" "$VENV/lib/cudart/libcudart.so"
+  export LD_LIBRARY_PATH="$VENV/lib/cudart:${LD_LIBRARY_PATH:-}"
+fi
 
 # mediapy calls an ffmpeg executable; use the static binary shipped with imageio-ffmpeg.
 if ! command -v ffmpeg >/dev/null 2>&1; then

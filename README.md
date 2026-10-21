@@ -271,6 +271,10 @@ Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
   generated frames over-saturate within the first call. The base model uses 3.
 - **Framing.** Bridge frames are resized and center-cropped exactly as the repo's `resize_input`. PointMaze frames are
   letterboxed, so the whole maze stays in view at 704×1280.
+- **Training launch.** NVIDIA's distributed setup binds each process to the CPUs next to its GPU and opens
+  `libcudart.so` by its unversioned name. A Marvin job holds only some CPUs of a node, and the nodes have no system
+  CUDA. So `cosmos_latents.train` keeps the binding within the CPUs of the job, and `setup/activate.sh` links
+  `libcudart.so` to the copy in the pip wheel. The training itself is NVIDIA's code, unchanged.
 - **Environment.** The cu128 build (torch 2.7, cuDNN 9.7) from NVIDIA's Dockerfile. With the cu130 build (cuDNN 9.13)
   a Wan VAE convolution requests about 70 GiB of workspace at 704×1280.
 
