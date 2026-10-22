@@ -14,8 +14,9 @@
 # Before training, the job writes the batch arithmetic and the differences between the resolved config and NVIDIA's
 # released Bridge run to $RESULTS_DIR/bridge/baseline/training/$NAME.md, and fetches the start checkpoint
 # (setup/03_download.sh does this on a login node). Another submission with the same NAME continues from the newest
-# checkpoint; the optimizer state of older checkpoints is deleted. ACCUM accumulates gradients over ACCUM batches per
-# step; SAMPLE_EVERY changes how often the recipe draws sample videos (every 500 steps).
+# checkpoint, with the training data where the run stopped, so a run can be split over several shorter jobs with the
+# same GPUs and ACCUM; the optimizer state of older checkpoints is deleted. ACCUM accumulates gradients over ACCUM
+# batches per step; SAMPLE_EVERY changes how often the recipe draws sample videos (every 500 steps).
 #   bash jobs/submit.sh --partition=sgpu_devel --time=01:00:00 jobs/bridge_train.sbatch NAME=smoke ITERS=200 SAVE=100 SAMPLE_EVERY=100
 #   bash jobs/submit.sh jobs/bridge_train.sbatch
 #   bash jobs/submit.sh --dependency=singleton jobs/bridge_train.sbatch     # starts when the job before it ends
@@ -67,6 +68,12 @@ if [ -n "$last" ] && [ "$((10#${last#iter_}))" -ge "${ITERS:-16000}" ]; then
   exit 0
 fi
 echo "$name: ${last:-no checkpoint yet}, training to step ${ITERS:-16000} on $gpus GPUs, checkpoints in $ckdir"
+if [ -n "$last" ]; then  # resume: the training data continues where the newest checkpoint stopped (cosmos_latents.train)
+  read_batch="import sys, yaml; print(int(float(yaml.safe_load(open(sys.argv[1]))['dataloader_train']['batch_size'])))"
+  batch="$(python -c "$read_batch" "$ours")"
+  export CL_RESUME_BATCHES="$((10#${last#iter_} * ${ACCUM:-1}))" CL_BATCH_SIZE="$batch"
+  echo "resuming after $CL_RESUME_BATCHES batches of $batch clips per GPU (same GPUs and ACCUM as before)"
+fi
 released=cosmos_predict2p5_2B_reason_embeddings_action_conditioned_rectified_flow_bridge_13frame_256x320
 theirs="$(dryrun released experiment="$released" "~dataloader_train.dataloaders")" \
   || { echo "the config of NVIDIA's released run did not resolve" >&2; theirs=""; }

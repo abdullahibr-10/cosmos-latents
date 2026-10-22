@@ -247,13 +247,24 @@ bash jobs/submit.sh jobs/bridge_eval.sbatch "SEEDS=0 1 2"          # 100 episode
 Our own training of the baseline runs NVIDIA's Bridge recipe (`ac_reason_embeddings_rectified_flow_2b_256_320`) on
 the four A100 GPUs of one node, 8 clips per GPU and step. `setup/03_download.sh` fetches the checkpoint it starts
 from. Before training, the job writes the batch arithmetic and every setting that differs from NVIDIA's released run
-to `results/bridge/baseline/training/<NAME>.md`. A second submission continues from the newest checkpoint. The
-evaluation job converts a training checkpoint and compares its scores with those of the released model:
+to `results/bridge/baseline/training/<NAME>.md`. A second submission continues from the newest checkpoint, with the
+training data where the run stopped (NVIDIA's trainer alone would start the same data order again), so a run can also
+be split over shorter jobs with the same GPUs. The evaluation job converts a training checkpoint and compares its
+scores with those of the released model:
 
 ```bash
 bash jobs/submit.sh --partition=sgpu_devel --time=01:00:00 jobs/bridge_train.sbatch NAME=smoke ITERS=200 SAVE=100 SAMPLE_EVERY=100
 bash jobs/submit.sh jobs/bridge_train.sbatch                       # 16,000 steps, as the released model
 bash jobs/submit.sh jobs/bridge_eval.sbatch TRAIN_RUN=2b_bridge_action_conditioned ITER=16000 "SEEDS=0 1 2"
+```
+
+The same 16,000 steps as three jobs of at most 8 hours on `sgpu_short`, each continuing the one before:
+
+```bash
+o="--job-name=cl-bridge-chain --partition=sgpu_short --time=08:00:00"
+a=$(bash jobs/submit.sh $o jobs/bridge_train.sbatch NAME=2b_bridge_chain ITERS=6000)
+b=$(bash jobs/submit.sh $o --dependency=afterany:$a jobs/bridge_train.sbatch NAME=2b_bridge_chain ITERS=12000)
+c=$(bash jobs/submit.sh $o --dependency=afterany:$b jobs/bridge_train.sbatch NAME=2b_bridge_chain ITERS=16000)
 ```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
