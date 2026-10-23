@@ -30,7 +30,8 @@ fvd_features.npz (for --compare).
     python scripts/bridge_metrics.py --compare $RESULTS_DIR/bridge/baseline/released .../ours_016000
 
 --compare A B scores B against A on the episodes and seeds both have: the difference of every mean, with a paired 95%
-bootstrap interval. B matches A on a score when that interval contains 0.
+bootstrap interval (B matches A on a score when that interval contains 0), and for FVD the range that the difference
+takes when the two models generate alike, from a paired permutation test (B matches A when the difference lies in it).
 """
 
 import argparse
@@ -171,14 +172,32 @@ class Features:
 def fvd_with_spread(fake: Features, real: Features, n_episodes: int, draws: int, rng) -> tuple[float, float]:
     """FVD on all episodes, and its standard deviation over episodes drawn again with replacement. A percentile
     interval would mislead here: repeated clips make a redrawn set less varied, which raises FVD, so the redrawn
-    values sit above the estimate. Differences between two models on the same redrawn episodes do not have this
-    problem, so models are compared with --compare."""
+    values sit above the estimate. The same bias shifts the difference between two models, more so for the worse
+    one, so --compare tests FVD with a paired permutation instead (fvd_difference)."""
     every = np.arange(n_episodes)
     value = frechet(fake.take(every), real.take(every))
     if draws == 0:
         return value, np.nan
     boot = [frechet(fake.take(i), real.take(i)) for i in rng.integers(0, n_episodes, size=(draws, n_episodes))]
     return value, float(np.std(boot))
+
+
+def fvd_difference(a: list[np.ndarray], b: list[np.ndarray], real: np.ndarray, draws: int, rng):
+    """FVD of models A and B against the real clips, and the 95% range of FVD(B) - FVD(A) when A and B generate alike.
+
+    a[k] and b[k] are the I3D features of the clips that A and B made for the same episode and seed. If the two models
+    generate alike, swapping a[k] and b[k] changes nothing, so the differences over random swaps show how far
+    FVD(B) - FVD(A) spreads from chance alone (a paired permutation test). Every swap keeps all clips once, so the
+    upward bias of redrawn sets with repeated clips does not enter."""
+    fvd_a, fvd_b = frechet(np.concatenate(a), real), frechet(np.concatenate(b), real)
+    diffs = []
+    for _ in range(draws):
+        swap = rng.random(len(a)) < 0.5
+        a2 = [y if s else x for x, y, s in zip(a, b, swap)]
+        b2 = [x if s else y for x, y, s in zip(a, b, swap)]
+        diffs.append(frechet(np.concatenate(b2), real) - frechet(np.concatenate(a2), real))
+    lo, hi = np.percentile(diffs, [2.5, 97.5])
+    return fvd_a, fvd_b, float(lo), float(hi)
 
 
 def mean_with_interval(values: np.ndarray, draws: int, rng) -> tuple[float, float, float]:
@@ -337,7 +356,7 @@ def read_rows(run: str) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
-def compare(a: str, b: str, draws: int, fvd_draws: int) -> None:
+def compare(a: str, b: str, draws: int) -> None:
     """B against A on their common episodes and seeds: difference of the model's means, with a paired interval."""
     ra, rb = read_rows(a), read_rows(b)
     seeds = sorted({r["seed"] for r in ra if r["method"] == "pred"} & {r["seed"] for r in rb if r["method"] == "pred"})
@@ -363,9 +382,10 @@ def compare(a: str, b: str, draws: int, fvd_draws: int) -> None:
     name_a, name_b = os.path.basename(os.path.normpath(a)), os.path.basename(os.path.normpath(b))
     lines = [
         f"# Bridge evaluation: {name_b} against {name_a}\n",
-        f"{len(eps)} common episodes, seeds {', '.join(seeds)}. Difference = B - A, with a paired 95% bootstrap "
-        "interval over episodes; B matches A on a score when the interval contains 0.\n",
-        "| score | A | B | B - A | 95% interval | interval contains 0 |",
+        f"{len(eps)} common episodes, seeds {', '.join(seeds)}. Difference = B - A. For the mean scores the 95% "
+        "interval is a paired bootstrap over episodes, and B matches A when it contains 0. For FVD it is the range of "
+        "B - A when the two models generate alike (paired permutation test), and B matches A when B - A lies in it.\n",
+        "| score | A | B | B - A | 95% interval | B matches A |",
         "|---|---|---|---|---|---|",
     ]
     for j, s in enumerate(SCORES):
@@ -379,25 +399,17 @@ def compare(a: str, b: str, draws: int, fvd_draws: int) -> None:
     ia = {e: i for i, e in enumerate(sorted({r["episode"] for r in ra}, key=episode_key))}
     ib = {e: i for i, e in enumerate(sorted({r["episode"] for r in rb}, key=episode_key))}
 
-    def pooled(feats, index, key_prefix):  # Features on the common episodes, all common seeds pooled
-        keys = [f"{key_prefix}_seed{s}" for s in seeds] if key_prefix == "pred" else [key_prefix]
-        remap = np.full(max(index.values()) + 1, -1)
-        for e, i in index.items():
-            if e in eps:
-                remap[i] = eps.index(e)
-        episode = np.concatenate([remap[feats[k][0]] for k in keys])
-        features = np.concatenate([feats[k][1] for k in keys])
-        keep = episode >= 0
-        return Features(episode[keep], features[keep], len(eps))
+    def clips(feats, index, key):  # I3D features of one run's clips, one array per common episode
+        episode, features = feats[key]
+        return [features[episode == index[e]] for e in eps]
 
-    pa, pb, ga = pooled(fa, ia, "pred"), pooled(fb, ib, "pred"), pooled(fa, ia, "gt")
-    every = np.arange(len(eps))
-    fvd_a, fvd_b = frechet(pa.take(every), ga.take(every)), frechet(pb.take(every), ga.take(every))
-    boot = [frechet(pb.take(i), ga.take(i)) - frechet(pa.take(i), ga.take(i)) for i in idx[:fvd_draws]]
-    lo, hi = np.percentile(boot, [2.5, 97.5])
+    real = np.concatenate(clips(fa, ia, "gt"))
+    model_a = [c for s in seeds for c in clips(fa, ia, f"pred_seed{s}")]  # paired: same seed and episode
+    model_b = [c for s in seeds for c in clips(fb, ib, f"pred_seed{s}")]
+    fvd_a, fvd_b, lo, hi = fvd_difference(model_a, model_b, real, draws, rng)
+    d = fvd_b - fvd_a
     lines.append(
-        f"| fvd | {fvd_a:.1f} | {fvd_b:.1f} | {fvd_b - fvd_a:+.1f} | [{lo:+.1f}, {hi:+.1f}] | "
-        f"{'yes' if lo <= 0 <= hi else 'no'} |"
+        f"| fvd | {fvd_a:.1f} | {fvd_b:.1f} | {d:+.1f} | [{lo:+.1f}, {hi:+.1f}] | {'yes' if lo <= d <= hi else 'no'} |"
     )
     path = os.path.join(b, f"compare_with_{name_a}.md")
     with open(path, "w") as fh:
@@ -420,7 +432,7 @@ def main():
         download()
         return
     if args.compare:
-        compare(*args.compare, args.bootstrap, args.fvd_bootstrap)
+        compare(*args.compare, args.bootstrap)
         return
     if not args.run:
         ap.error("give a rollout folder, --compare A B or --download")

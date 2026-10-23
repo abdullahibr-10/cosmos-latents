@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
-from bridge_metrics import clips_of, frames_of, frechet, mean_with_interval, pixel_scores  # noqa: E402
+from bridge_metrics import clips_of, frames_of, frechet, fvd_difference, mean_with_interval, pixel_scores  # noqa: E402
 
 
 class Rollout(dict):
@@ -59,6 +59,17 @@ def test_frechet_matches_the_matrix_square_root(n, m, d):
     root = root[0] if isinstance(root, tuple) else root
     reference = np.square(a.mean(0) - b.mean(0)).sum() + np.trace(sa + sb - 2 * np.real(root))
     assert frechet(a, b) == pytest.approx(reference, rel=1e-6)
+
+
+def test_fvd_difference_flags_a_shift_but_not_chance():
+    rng = np.random.default_rng(3)
+    real = rng.normal(size=(100, 8))
+    a = [rng.normal(size=(1, 8)) for _ in range(100)]
+    b = [rng.normal(size=(1, 8)) for _ in range(100)]  # the same distribution as a
+    fa, fb, lo, hi = fvd_difference(a, b, real, 400, np.random.default_rng(0))
+    assert lo < 0 < hi and lo <= fb - fa <= hi
+    fa, fb, lo, hi = fvd_difference(a, [x + 0.5 for x in b], real, 400, np.random.default_rng(0))
+    assert fb - fa > hi  # b moved away from the real clips
 
 
 def test_clips_and_intervals():
