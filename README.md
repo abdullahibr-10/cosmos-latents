@@ -267,6 +267,22 @@ b=$(bash jobs/submit.sh $o --dependency=afterany:$a jobs/bridge_train.sbatch NAM
 c=$(bash jobs/submit.sh $o --dependency=afterany:$b jobs/bridge_train.sbatch NAME=2b_bridge_chain ITERS=16000)
 ```
 
+With `--nodes=N` (at most 4 on Marvin), every node starts one torchrun and holds one FSDP shard group of its four
+GPUs. Four nodes with `ACCUM=8` give 4 x 4 GPUs x 8 clips x 8 batches = 1,024 clips per step, our estimate of NVIDIA's
+batch. Training stops 10 minutes (`STOP_BEFORE`) before the time limit of the job, so that the job ends normally; the
+next job continues from the newest checkpoint. The same 16,000 steps as eight jobs of 2,000 steps on four nodes, where
+Slurm cancels the later jobs if one of the first two jobs fails:
+
+```bash
+o="--nodes=4 --partition=sgpu_medium --time=1-00:00:00 --job-name=cl-bridge-1024 --kill-on-invalid-dep=yes"
+t="jobs/bridge_train.sbatch NAME=2b_bridge_1024 ACCUM=8 SAVE=250 KEEP_EVERY=2000"
+j=$(bash jobs/submit.sh $o $t ITERS=2000); g=$j
+for s in 4000 6000 8000 10000 12000 14000 16000; do
+  if [ $s -le 6000 ]; then d=afterok:$g; else d=afterany:$j,afterok:$g; fi
+  j=$(bash jobs/submit.sh $o --dependency=$d $t ITERS=$s); [ $s != 4000 ] || g=$g:$j
+done
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
 ## Implementation notes
