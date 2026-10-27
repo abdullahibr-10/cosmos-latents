@@ -9,7 +9,8 @@ resized to 256 x 320 with mediapy, guidance 0, 35 sampling steps, seed = index o
 
 The episodes are a fixed list (episode id, frames) in --episodes. If the file does not exist, --n episodes of the
 IRASim test split (bridge/annotation/test) with at least 13 frames are drawn with --sample-seed and written there;
-every model is then scored on the same list. --n 0 takes them all.
+every model is then scored on the same list. --n 0 takes them all. --split train (or val) takes the episodes from
+that split instead, for example to see whether a model scores better on episodes it was trained on.
 
 Per episode it writes <out>/seed<k>/<id>.npz, which scripts/bridge_metrics.py scores:
     chunks   [K, 13, 256, 320, 3] uint8  what the model returned per chunk (frame 0: its decoding of the start frame)
@@ -46,32 +47,33 @@ def _numeric(path: str):
     return (0, int(stem), "") if stem.isdigit() else (1, 0, stem)
 
 
-def annotation_path(data_dir: str, episode: str) -> str:
-    return os.path.join(data_dir, "bridge", "annotation", "test", f"{episode}.json")
+def annotation_path(data_dir: str, episode: str, split: str = "test") -> str:
+    return os.path.join(data_dir, "bridge", "annotation", split, f"{episode}.json")
 
 
-def draw_episodes(data_dir: str, n: int, seed: int) -> list[tuple[str, int]]:
-    """(episode id, frames) of `n` test episodes with at least one full chunk, drawn with a fixed seed (all if 0)."""
-    files = sorted(glob.glob(annotation_path(data_dir, "*")), key=_numeric)
+def draw_episodes(data_dir: str, n: int, seed: int, split: str = "test") -> list[tuple[str, int]]:
+    """(episode id, frames) of `n` episodes of a split with at least one full chunk, drawn with a fixed seed (all if
+    0)."""
+    files = sorted(glob.glob(annotation_path(data_dir, "*", split)), key=_numeric)
     if not files:
-        raise FileNotFoundError(f"no annotations in {os.path.dirname(annotation_path(data_dir, 'x'))}")
+        raise FileNotFoundError(f"no annotations in {os.path.dirname(annotation_path(data_dir, 'x', split))}")
     episodes = []
     for f in files:
         with open(f) as fh:
             frames = len(json.load(fh)["state"])
         if frames >= 1 + CHUNK:
             episodes.append((os.path.splitext(os.path.basename(f))[0], frames))
-    log.info("%d of %d test episodes have at least %d frames", len(episodes), len(files), 1 + CHUNK)
+    log.info("%d of %d %s episodes have at least %d frames", len(episodes), len(files), split, 1 + CHUNK)
     if 0 < n < len(episodes):
         pick = np.random.default_rng(seed).choice(len(episodes), size=n, replace=False)
         episodes = [episodes[i] for i in sorted(pick)]
     return episodes
 
 
-def episode_list(path: str, data_dir: str, n: int, seed: int) -> list[str]:
+def episode_list(path: str, data_dir: str, n: int, seed: int, split: str = "test") -> list[str]:
     """The fixed episode list in `path`, written first if it does not exist."""
     if not os.path.exists(path):
-        episodes = draw_episodes(data_dir, n, seed)
+        episodes = draw_episodes(data_dir, n, seed, split)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w", newline="") as fh:
             w = csv.writer(fh)
@@ -125,8 +127,8 @@ def reconstruct(model, frames: np.ndarray) -> np.ndarray:
     return (torch.clamp((video + 1) / 2, 0, 1) * 255).to(torch.uint8).permute(1, 2, 3, 0).cpu().numpy()
 
 
-def rollout(pipe, data_dir: str, episode: str, seed: int, recon: bool) -> dict:
-    with open(annotation_path(data_dir, episode)) as fh:
+def rollout(pipe, data_dir: str, episode: str, seed: int, recon: bool, split: str = "test") -> dict:
+    with open(annotation_path(data_dir, episode, split)) as fh:
         meta = json.load(fh)
     video = meta["videos"][0]
     frames = read_frames(os.path.join(data_dir, "bridge", video["video_path"] if isinstance(video, dict) else video))
@@ -163,8 +165,9 @@ def main():
     ap.add_argument("--out", required=True, help="folder of this model's rollouts, e.g. .../bridge/baseline/released")
     ap.add_argument("--checkpoint", default="released", help='"released" (NVIDIA\'s robot/action-cond) or a .pt file')
     ap.add_argument("--experiment", help=f"config of a .pt checkpoint (default {TRAIN_EXPERIMENT})")
-    ap.add_argument("--data", default=os.environ.get("DATA_DIR", ""), help="folder with bridge/annotation/test")
-    ap.add_argument("--episodes", default=os.path.join(results, "test_episodes_100.csv"), help="fixed episode list")
+    ap.add_argument("--data", default=os.environ.get("DATA_DIR", ""), help="folder with bridge/annotation/<split>")
+    ap.add_argument("--split", default="test", choices=["test", "val", "train"], help="split of the episodes")
+    ap.add_argument("--episodes", help="fixed episode list (default <split>_episodes_100.csv in the results)")
     ap.add_argument("--n", type=int, default=100, help="episodes to draw if --episodes does not exist (0: all)")
     ap.add_argument("--sample-seed", type=int, default=0, help="seed of that draw")
     ap.add_argument("--seed", type=int, default=0, help="sampling seed; 0 gives the benchmark's seeds")
@@ -175,12 +178,15 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     torch.set_grad_enabled(False)
 
-    episodes = episode_list(args.episodes, args.data, args.n, args.sample_seed)
+    episodes_csv = args.episodes or os.path.join(results, f"{args.split}_episodes_100.csv")
+    episodes = episode_list(episodes_csv, args.data, args.n, args.sample_seed, args.split)
     k, n = map(int, args.shard.split("/"))
     mine = episodes[k::n]
     out = os.path.join(args.out, f"seed{args.seed}")
     os.makedirs(out, exist_ok=True)
     settings = dict(checkpoint=args.checkpoint, seed=args.seed)
+    if args.split != "test":  # rollouts of test episodes written before --split existed stay valid
+        settings["split"] = args.split
     todo = [e for e in mine if args.overwrite or not done(os.path.join(out, f"{e}.npz"), settings)]
     log.info("%d episodes in this shard, %d to roll out into %s", len(mine), len(todo), out)
     if not todo:
@@ -189,7 +195,7 @@ def main():
     for j, episode in enumerate(todo, 1):
         t = time.time()
         torch.manual_seed(1000 * args.seed + j)  # the wrapper draws a random fps per call from the global generator
-        x = rollout(pipe, args.data, episode, args.seed, not args.no_recon)
+        x = rollout(pipe, args.data, episode, args.seed, not args.no_recon, args.split)
         np.savez_compressed(
             os.path.join(out, f"{episode}.npz"),
             **x,

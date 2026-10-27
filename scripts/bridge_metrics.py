@@ -323,7 +323,7 @@ def write_report(run: str, rows: list[dict], summary: list[dict], feats: dict[st
     head = ["seed", "method", "PSNR", "SSIM", "Latent L2", "FVD", "PSNR grey", "SSIM colour"]
     lines = [
         f"# Bridge evaluation: {os.path.basename(os.path.normpath(run))}\n",
-        f"{summary[0]['episodes']} test episodes; frame 0 left out; mean [95% bootstrap interval over episodes]. "
+        f"{summary[0]['episodes']} episodes; frame 0 left out; mean [95% bootstrap interval over episodes]. "
         f"FVD on {'whole rollouts' if fvd_frames == 0 else f'{fvd_frames}-frame clips'}, ± its spread over redrawn "
         "episodes (FVD over few clips is biased upwards; compare models with --compare). Written by "
         "`scripts/bridge_metrics.py`.\n",

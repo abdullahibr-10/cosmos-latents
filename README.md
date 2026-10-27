@@ -283,6 +283,20 @@ for s in 4000 6000 8000 10000 12000 14000 16000; do
 done
 ```
 
+Two checks of where a run differs from NVIDIA's released model. With `SPLIT=train` the evaluation takes 100 training
+episodes instead of the test episodes, and compares with NVIDIA's model on the same episodes (`released_train`): a
+model that scores much better on test episodes than on training episodes, compared with ours, has seen the test
+episodes. `jobs/bridge_weights.sbatch` compares the weights of the runs with the recipe's start checkpoint. NVIDIA's
+optimizer applies weight decay to every weight, and the cross-attention gets no gradient from the text embedding of
+zeros, so these weights are a scaled copy of the start checkpoint, and the scale shows the sum of learning rate times
+weight decay over the run (`results/bridge/baseline/weights.md`):
+
+```bash
+a=$(bash jobs/submit.sh jobs/bridge_eval.sbatch SPLIT=train)
+bash jobs/submit.sh --dependency=afterok:$a jobs/bridge_eval.sbatch SPLIT=train TRAIN_RUN=2b_bridge_accum2 ITER=16000
+bash jobs/submit.sh jobs/bridge_weights.sbatch "RUNS=2b_bridge_accum2:4000 2b_bridge_accum2 2b_bridge_chain"
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
 
 ## Implementation notes
