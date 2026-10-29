@@ -11,7 +11,8 @@
 # two test nodes:
 #   bash jobs/submit.sh --reservation=develbooster jobs/jupiter_probe.sbatch
 # 1. The batch step: the modules, the GPUs and CPUs it sees, each GPU used alone (the evaluation runs one process per
-#    GPU), the environment (versions, a bfloat16 matmul, torch.compile), Bridge, and NVIDIA's checkpoints found offline.
+#    GPU), the environment (scripts/env_check.py: versions, decord and ffmpeg on a Bridge video, a bfloat16 matmul,
+#    torch.compile), Bridge, and NVIDIA's checkpoints found offline.
 # 2. One srun task per node, as the training starts them: what it sees once CUDA_VISIBLE_DEVICES lists all GPUs.
 # 3. torchrun on every node, as the training starts it, and an all-reduce over all GPUs (scripts/nccl_check.py).
 # The log ends with "probe passed" when every check passed.
@@ -34,24 +35,7 @@ df -h /tmp /dev/shm | sed 's/^/  /'
 for ((g = 0; g < gpus; g++)); do
   CUDA_VISIBLE_DEVICES=$g python -c "import torch; torch.ones(1).cuda(); print('GPU $g alone:', torch.cuda.get_device_properties(0))"
 done
-python - <<'EOF'
-import sys
-import decord, flash_attn, natten, torch, transformer_engine
-
-print("python", sys.version.split()[0], "torch", torch.__version__, "CUDA", torch.version.cuda,
-      "cuDNN", torch.backends.cudnn.version(), "NCCL", ".".join(map(str, torch.cuda.nccl.version())))
-print("transformer_engine", transformer_engine.__version__, "flash_attn", flash_attn.__version__,
-      "natten", natten.__version__, "decord", decord.__version__)
-x = torch.randn(4096, 4096, device="cuda", dtype=torch.bfloat16)
-assert torch.isfinite(x @ x).all()
-f = torch.compile(lambda a: torch.sin(a) * 2)
-assert torch.allclose(f(x.float()), torch.sin(x.float()) * 2)
-print("bfloat16 matmul and torch.compile: ok")
-import ctypes
-
-ctypes.CDLL("libcudart.so")  # NVIDIA's distributed setup opens it by this name
-print("libcudart.so: found")
-EOF
+python "$PROJECT_DIR/scripts/env_check.py" --gpu
 echo "Bridge: $(ls "$DATA_DIR/bridge/annotation/train" | wc -l) training episodes in $(readlink -f "$DATA_DIR/bridge")"
 python - <<'EOF'
 from cosmos_oss.checkpoints_predict2 import register_checkpoints

@@ -196,7 +196,7 @@ group's Bridge copy is only read, through a link. With this repository cloned to
 
 ```bash
 bash setup/jupiter_01_folders.sh    # folders, link to the group's Bridge copy, ~/.cache and ~/.local into scratch
-bash setup/jupiter_02_env.sh        # uv, cosmos-predict2.5 v1.5.2 and its CUDA 13 environment (about 30 minutes)
+bash setup/jupiter_02_env.sh        # uv, cosmos-predict2.5 v1.5.2, its CUDA 13 environment, FFmpeg 6 (about 45 min)
 (source setup/activate.sh && hf auth login)   # accept the license of nvidia/Cosmos-Predict2.5-2B first
 bash setup/jupiter_03_download.sh   # checkpoints and scoring networks: the compute nodes have no internet
 bash jobs/submit.sh --reservation=develbooster jobs/jupiter_probe.sbatch   # checks on two test nodes, minutes

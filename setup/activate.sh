@@ -15,6 +15,8 @@ if [ "$CL_SYSTEM" = jupiter ]; then
   cl_load_modules $JUPITER_MODULES || return 1
   export VIRTUAL_ENV="$VENV"
   export PATH="$VENV/bin:$UV_INSTALL_DIR:$PATH"
+  # FFmpeg 6 for decord. Its libraries have other names (.so.60) than FFmpeg 7's (.so.61), so both can be on the path.
+  export LD_LIBRARY_PATH="$FFMPEG6/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   unset PYTHONHOME
   export PYTHONPATH="$COSMOS_REPO:$PROJECT_DIR/src"  # without the modules' Python paths, so the venv's packages count
   export PYTORCH_ALLOC_CONF="${PYTORCH_ALLOC_CONF:-expandable_segments:True}"

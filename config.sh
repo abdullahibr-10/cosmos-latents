@@ -37,6 +37,8 @@ if [ "$CL_SYSTEM" = jupiter ]; then
   export TRITON_CACHE_DIR="$FAST/cache/triton"
   export CUDA_CACHE_PATH="$FAST/cache/nv"
   export HF_XET_CHUNK_CACHE_SIZE_BYTES=0  # files are fetched once, so no second copy of their chunks
+  # FFmpeg 6 libraries for NVIDIA's decord build (setup/jupiter_02_env.sh builds them; the module has FFmpeg 7).
+  export FFMPEG6="$FAST/ffmpeg-6.1.1"
   # The modules of the group's working setup (CUDA 13 and FFmpeg next to the environment's packages).
   export JUPITER_MODULES="Stages/2026 Python/3.13.5 CUDA/13 CMake/3.31.8 git Tkinter/3.13.5 FFmpeg/7.1.2"
   # Loads modules once: a task that srun starts inherits them, and its shell may not have the module command.
