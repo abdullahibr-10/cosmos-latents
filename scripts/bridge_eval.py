@@ -12,12 +12,17 @@ IRASim test split (bridge/annotation/test) with at least 13 frames are drawn wit
 every model is then scored on the same list. --n 0 takes them all. --split train (or val) takes the episodes from
 that split instead, for example to see whether a model scores better on episodes it was trained on.
 
+The wrapper also draws a random fps per call from torch's global generator, which is seeded per episode from the
+episode's place in the list (and --seed), so an episode gets the same rollout in any shard (--shard) and when a stopped
+job is submitted again.
+
 Per episode it writes <out>/seed<k>/<id>.npz, which scripts/bridge_metrics.py scores:
     chunks   [K, 13, 256, 320, 3] uint8  what the model returned per chunk (frame 0: its decoding of the start frame)
     gt       [1 + 12K, 256, 320, 3]       the real frames, resized like the start frame
     recon    [1 + 12K, 256, 320, 3]       the real frames through the model's VAE (encode, decode): the best case
     actions  [12K, 7]                     the actions given, as the model received them
-and the settings. Episodes already written with the same checkpoint and seed are skipped, so a job can be resubmitted.
+and the settings. Episodes already written with the same checkpoint and seed are skipped, so a job can be resubmitted;
+a file is written under a temporary name first, so a stopped job leaves no partial file.
 
     python scripts/bridge_eval.py --out $RESULTS_DIR/bridge/baseline/released                  # NVIDIA's checkpoint
     python scripts/bridge_eval.py --out $RESULTS_DIR/bridge/baseline/ours_016000 --checkpoint .../model_ema_bf16.pt
@@ -155,8 +160,22 @@ def done(path: str, settings: dict) -> bool:
     try:
         with np.load(path) as f:
             return all(k in f.files and str(f[k]) == str(v) for k, v in settings.items())
-    except (OSError, ValueError):
+    except Exception:  # a damaged file (zipfile.BadZipFile, EOFError, ...) is rolled out again
         return False
+
+
+def save(path: str, **arrays) -> None:
+    """np.savez_compressed into path through a temporary name, so that a stopped job leaves no partial file."""
+    part = path + ".part"
+    with open(part, "wb") as fh:
+        np.savez_compressed(fh, **arrays)
+    os.replace(part, path)
+
+
+def torch_seed(episodes: list[str], episode: str, seed: int) -> int:
+    """Seed of torch's global generator for an episode: its place in the whole list (from 1), plus 1000 x seed. Before,
+    the place among the episodes still to do; the two are the same for a job that rolls out the whole list."""
+    return 1000 * seed + episodes.index(episode) + 1
 
 
 def main():
@@ -194,9 +213,9 @@ def main():
     pipe, experiment = load_model(args.checkpoint, args.experiment)
     for j, episode in enumerate(todo, 1):
         t = time.time()
-        torch.manual_seed(1000 * args.seed + j)  # the wrapper draws a random fps per call from the global generator
+        torch.manual_seed(torch_seed(episodes, episode, args.seed))  # the wrapper draws a random fps per call
         x = rollout(pipe, args.data, episode, args.seed, not args.no_recon, args.split)
-        np.savez_compressed(
+        save(
             os.path.join(out, f"{episode}.npz"),
             **x,
             episode=episode,

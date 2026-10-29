@@ -13,7 +13,8 @@ A third part encodes clean trajectories of the Wall environment, the setting of 
 | base denoiser output (Exp 2) | `2B/post-trained` | frame 0 + the clip's instruction | 704×1280, 93 (24 latent) |
 | action denoiser output (Exp 3) | `robot/action-cond` | frame 0 + the clip's robot actions | 256×320, 13 (4 latent) |
 
-NVIDIA's repository is used unmodified at tag `v1.5.1`, through its own `Video2WorldInference` class.
+NVIDIA's repository is used unmodified at tag `v1.5.1`, through its own `Video2WorldInference` class (on JUPITER at
+`v1.5.2`, which has the same training and inference code and NVIDIA's CUDA 13 packages for ARM).
 
 ## Metric
 
@@ -143,7 +144,8 @@ The numbers of every path are in [`results/wall/pca/wall_pca_numbers.csv`](resul
 ```
 config.sh                 cluster paths and defaults, sourced by everything else
 setup/                    workspace, environment, downloads; activate.sh is sourced by every job
-jobs/                     Slurm jobs (A100); submit.sh adds account and log folder, collect_results.sh copies
+jobs/                     Slurm jobs (Marvin, A100; jupiter_* for JUPITER, GH200); submit.sh adds account and log
+                          folder and accepts only the jobs of the cluster it runs on; collect_results.sh copies
                           the figures and tables from $RESULTS_DIR into results/
 src/cosmos_latents/
   cosmos.py               model loading, encoding, sampling, chained action rollouts, x0 recorder
@@ -185,6 +187,25 @@ bash jobs/submit.sh jobs/smoke.sbatch
 `setup/activate.sh` sets up the environment for interactive use and jobs. Inside a job it copies the environment,
 NVIDIA's repo and this project to node-local disk first, since importing from Lustre stalls on small random reads.
 It leaves the shell in NVIDIA's repository, which the inference code expects as its working directory.
+
+JUPITER (Juelich, nodes of 4 GH200 GPUs; project and budget `home`), from a login node, in a plain SSH terminal (a
+login node ends the processes of a user who runs more than 20). Everything is written into our own folders:
+`/e/scratch/home/abdullah` (code, results, checkpoints, caches) and `/e/fscratch/home/abdullah` (the environment). The
+group's Bridge copy is only read, through a link. With this repository cloned to
+`/e/scratch/home/abdullah/code/cosmos-latents`:
+
+```bash
+bash setup/jupiter_01_folders.sh    # folders, link to the group's Bridge copy, ~/.cache and ~/.local into scratch
+bash setup/jupiter_02_env.sh        # uv, cosmos-predict2.5 v1.5.2 and its CUDA 13 environment (about 30 minutes)
+(source setup/activate.sh && hf auth login)   # accept the license of nvidia/Cosmos-Predict2.5-2B first
+bash setup/jupiter_03_download.sh   # checkpoints and scoring networks: the compute nodes have no internet
+bash jobs/submit.sh --reservation=develbooster jobs/jupiter_probe.sbatch   # checks on two test nodes, minutes
+```
+
+The jobs follow JSC's documentation: whole booster nodes (`--gres=gpu:4`, one task per node with all 288 CPUs, srun
+given `--cpus-per-task`), and `CUDA_VISIBLE_DEVICES` listing the four GPUs before srun, since a task otherwise sees
+one. Scratch deletes files not used for 90 days and fscratch for 30 days: the jobs renew the dates of our files once a
+week, and `bash setup/jupiter_refresh.sh` does it after a break of three weeks or more.
 
 ## Running
 
@@ -295,6 +316,18 @@ weight decay over the run (`results/bridge/baseline/weights.md`):
 a=$(bash jobs/submit.sh jobs/bridge_eval.sbatch SPLIT=train)
 bash jobs/submit.sh --dependency=afterok:$a jobs/bridge_eval.sbatch SPLIT=train TRAIN_RUN=2b_bridge_accum2 ITER=16000
 bash jobs/submit.sh jobs/bridge_weights.sbatch "RUNS=2b_bridge_accum2:4000 2b_bridge_accum2 2b_bridge_chain"
+```
+
+On JUPITER, `jobs/jupiter_train.sbatch` is the same training on 8 nodes (32 GPUs) by default, with `BATCH` clips
+per GPU, and `jobs/jupiter_eval.sbatch` runs four evaluations at a time on one node, one per GPU, each over all
+episodes as on Marvin; `EVALS` lists them (see the job's header), also checkpoints outside our folders, which are only
+read. First on the test nodes, then the runs:
+
+```bash
+bash jobs/submit.sh --reservation=develbooster --nodes=2 --time=01:00:00 jobs/jupiter_train.sbatch NAME=smoke ITERS=100 SAVE=50 SAMPLE_EVERY=50
+bash jobs/submit.sh --reservation=develbooster --time=01:00:00 jobs/jupiter_eval.sbatch N=5 "EVALS=released:0 smoke@100:0"
+bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_64_jupiter BATCH=2     # 32 GPUs x 2 clips = 64 per step
+bash jobs/submit.sh jobs/jupiter_eval.sbatch "EVALS=released:0,1,2 2b_bridge_64_jupiter@16000:0"
 ```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
