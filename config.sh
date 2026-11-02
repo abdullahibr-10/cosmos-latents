@@ -29,13 +29,13 @@ if [ "$CL_SYSTEM" = jupiter ]; then
   export BRIDGE_SOURCE="${BRIDGE_SOURCE:-/e/scratch/home/yij/datasets/bridge/opensource_robotdata/bridge}"
   # uv (installed into $WS/bin), its cache and its Python; caches that would otherwise go to the home folder.
   export UV_INSTALL_DIR="$WS/bin"
-  export UV_CACHE_DIR="$FAST/cache/uv"
+  export UV_CACHE_DIR="$WS/cache/uv"
   export UV_PYTHON_INSTALL_DIR="$FAST/python" UV_PYTHON_BIN_DIR="$FAST/python/bin"
   export XDG_CACHE_HOME="$WS/cache/xdg"
   export MPLCONFIGDIR="$WS/cache/matplotlib"
   export WANDB_CONFIG_DIR="$WS/cache/wandb" WANDB_CACHE_DIR="$WS/cache/wandb" WANDB_DATA_DIR="$WS/cache/wandb"
-  export TRITON_CACHE_DIR="$FAST/cache/triton"
-  export CUDA_CACHE_PATH="$FAST/cache/nv"
+  export TRITON_CACHE_DIR="$WS/cache/triton"
+  export CUDA_CACHE_PATH="$WS/cache/nv"
   export HF_XET_CHUNK_CACHE_SIZE_BYTES=0  # files are fetched once, so no second copy of their chunks
   # FFmpeg 6 libraries for NVIDIA's decord build (setup/jupiter_02_env.sh builds them; the module has FFmpeg 7).
   export FFMPEG6="$FAST/ffmpeg-6.1.1"
