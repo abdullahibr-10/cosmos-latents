@@ -359,7 +359,9 @@ The turn angles of the generated latents, the quantity the loss is about, come f
 training clips, 35 steps, guidance 0) for each checkpoint on one GPU, and `scripts/straighten_angles.py` writes
 `$RESULTS_DIR/bridge/angles/table.md`: per run the mean turn angle per latent frame (Exp 3's number) and per 2 x 2
 patch (what the loss trains), both against the real clip's encoder output, the curvature loss itself, and the angle
-of the one-step estimate along the sampling chain.
+of the one-step estimate along the sampling chain; a second table has what a planner that follows latent distance
+needs, rho (latent distance against end-effector distance over all frame pairs) and the share of steps along which
+the distance to the clip's last frame falls, for the real and the generated latents.
 
 ```bash
 bash jobs/submit.sh jobs/jupiter_angles.sbatch "ANGLES=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@4000 2b_bridge_256_straightA@12000 2b_bridge_256_straightA@20000"

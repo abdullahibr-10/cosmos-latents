@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
-from straighten_angles import COLUMNS, summarize, table, token_curvature  # noqa: E402
+from straighten_angles import COLUMNS, PLANNING_COLUMNS, summarize, table, token_curvature  # noqa: E402
 
 C, T, H, W = 16, 4, 8, 10
 
@@ -15,7 +15,9 @@ def latent(points: np.ndarray) -> np.ndarray:
     return points.astype(np.float16)
 
 
-def write(folder, name, z_real, z_gen, x0_steps=None, sigmas=None):
+def write(folder, name, z_real, z_gen, x0_steps=None, sigmas=None, state=None):
+    if state is None:  # the end effector moves along a line, speeding up (no tied distances), one row per pixel frame
+        state = np.outer(np.arange(13, dtype=np.float64) ** 2, np.array([1.0, 0.5, 0.0]))
     np.savez_compressed(
         os.path.join(folder, f"{name}.npz"),
         z_real=latent(z_real),
@@ -25,6 +27,7 @@ def write(folder, name, z_real, z_gen, x0_steps=None, sigmas=None):
         n_cond=np.array(1),
         latent_shape=np.array([C, T, H, W]),
         guidance=np.array(0.0),
+        state=state,
     )
 
 
@@ -43,7 +46,7 @@ def test_summary_of_straight_generations_against_bent_real_clips(tmp_path):
     steps = np.array([0.9, 0.5, 0.1])
     for i in range(3):
         real = rng.normal(size=(T, d))  # independent points: about 120 degrees
-        gen = np.outer(np.arange(T), rng.normal(size=d)) + rng.normal(size=d)  # a straight line
+        gen = np.outer(np.arange(T) ** 2, rng.normal(size=d)) + rng.normal(size=d)  # a straight line, speeding up
         x0 = np.stack([rng.normal(size=(T, d)), rng.normal(size=(T, d)), gen])  # bent, bent, straight at the end
         write(tmp_path, f"clip{i}", real, gen, x0, steps)
     row = summarize(str(tmp_path))
@@ -57,9 +60,15 @@ def test_summary_of_straight_generations_against_bent_real_clips(tmp_path):
     assert row["curvature loss real"] > 1.0
     assert row["x0_hat frame at sigma 0.9 (deg)"] > 100
     assert row["x0_hat frame at the last step (deg)"] == pytest.approx(0.0, abs=0.5)
+    # a straight latent path along a straight end-effector path: distances agree, the goal gets closer every step
+    assert row["rho generated"] == pytest.approx(1.0)
+    assert row["goal distance falls generated"] == pytest.approx(1.0)
+    assert row["rho real"] < 0.9
     text = table([{"run": "test", **row}])
     assert text.splitlines()[0].count("|") == len(COLUMNS) + 1
     assert "| test | 3 |" in text
+    planning = table([{"run": "test", **row}], PLANNING_COLUMNS)
+    assert planning.splitlines()[2].startswith("| test | 3 | ") and "| 1.00 | " in planning and "| 100% |" in planning
 
 
 def test_outputs_without_recorded_steps(tmp_path):

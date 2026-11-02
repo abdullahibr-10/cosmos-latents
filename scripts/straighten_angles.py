@@ -8,7 +8,10 @@ For every folder (the released model, or a checkpoint of ours run with --checkpo
                 cosmos_latents.straighten trains), and the curvature loss itself (mean 1 - cos) of both latents
     x0_hat      angle of the denoiser's one-step estimate along the sampling chain, at the recorded step nearest to
                 sigma 0.9 and 0.5 and at the last step
-Frames before the last conditioning frame are left out, as in scripts/report.py. Writes a Markdown table.
+and, in a second table, what a planner that follows latent distance needs (scripts/report.py's measures):
+    rho         Spearman agreement between latent distance and end-effector distance over all frame pairs
+    goal falls  share of steps along which the distance to the clip's last latent frame falls
+Frames before the last conditioning frame are left out, as in scripts/report.py. Writes the two Markdown tables.
 
     python scripts/straighten_angles.py released=$RESULTS_DIR/exp3 20k=$RESULTS_DIR/bridge/angles/straightA_020000 \
         --out $RESULTS_DIR/bridge/angles/table.md
@@ -24,7 +27,7 @@ import numpy as np
 import torch
 
 from cosmos_latents.curvature import curvature_loss, curvature_stats, latent_tokens
-from cosmos_latents.metrics import turn_angles
+from cosmos_latents.metrics import decreasing_share, goal_distance, latent_states, spearman_distance, turn_angles
 
 SIGMAS = (0.9, 0.5)
 COLUMNS = [
@@ -40,6 +43,14 @@ COLUMNS = [
     "curvature loss generated",
     *[f"x0_hat frame at sigma {s} (deg)" for s in SIGMAS],
     "x0_hat frame at the last step (deg)",
+]
+PLANNING_COLUMNS = [
+    "run",
+    "clips",
+    "rho real",
+    "rho generated",
+    "goal distance falls real",
+    "goal distance falls generated",
 ]
 
 
@@ -62,6 +73,8 @@ def summarize(folder: str) -> dict[str, float | int]:
         raise FileNotFoundError(f"no outputs of exp_denoiser.py in {folder}")
     frame_real, frame_gen, diff, tok = [], [], [], {"real": [], "gen": []}
     curv = {"real": [], "gen": []}
+    rho = {"real": [], "gen": []}
+    falls = {"real": [], "gen": []}
     x0 = {s: [] for s in SIGMAS}
     x0_last = []
     for f in files:
@@ -77,10 +90,13 @@ def summarize(folder: str) -> dict[str, float | int]:
             frame_real.append(ar)
             frame_gen.append(ag)
             diff.append(clip_mean(ag) - clip_mean(ar))
+            state = latent_states(np.asarray(x["state"], dtype=np.float64)[:, :3], L)[nc - 1 :]
             for key, z in (("real", real), ("gen", gen)):
                 loss, angle = token_curvature(z, shape)
                 curv[key].append(loss)
                 tok[key].append(angle)
+                rho[key].append(spearman_distance(z, state))
+                falls[key].append(decreasing_share(goal_distance(z)))
             if x["x0_steps"].ndim == 3 and len(x["sigmas"]):
                 steps, sigmas = x["x0_steps"], np.asarray(x["sigmas"], float)
                 for s in SIGMAS:
@@ -99,6 +115,10 @@ def summarize(folder: str) -> dict[str, float | int]:
         "curvature loss real": clip_mean(np.array(curv["real"])),
         "curvature loss generated": clip_mean(np.array(curv["gen"])),
         "x0_hat frame at the last step (deg)": clip_mean(np.array(x0_last)),
+        "rho real": float(np.nanmean(rho["real"])),
+        "rho generated": float(np.nanmean(rho["gen"])),
+        "goal distance falls real": float(np.nanmean(falls["real"])),
+        "goal distance falls generated": float(np.nanmean(falls["gen"])),
     }
     for s in SIGMAS:
         row[f"x0_hat frame at sigma {s} (deg)"] = clip_mean(np.array(x0[s]))
@@ -110,16 +130,18 @@ def fmt(column: str, value) -> str:
         return value
     if column == "clips":
         return str(value)
-    if column == "clips straighter than real":
+    if column == "clips straighter than real" or column.startswith("goal distance falls"):
         return f"{100 * value:.0f}%"
     if column.startswith("curvature loss"):
         return f"{value:.3f}"
+    if column.startswith("rho"):
+        return f"{value:.2f}"
     return f"{value:.1f}"
 
 
-def table(rows: list[dict]) -> str:
-    lines = ["| " + " | ".join(COLUMNS) + " |", "|" + "|".join("---" for _ in COLUMNS) + "|"]
-    lines += ["| " + " | ".join(fmt(c, r[c]) for c in COLUMNS) + " |" for r in rows]
+def table(rows: list[dict], columns: list[str] = COLUMNS) -> str:
+    lines = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
+    lines += ["| " + " | ".join(fmt(c, r[c]) for c in columns) + " |" for r in rows]
     return "\n".join(lines) + "\n"
 
 
@@ -133,7 +155,9 @@ def main():
         label, folder = item.split("=", 1) if "=" in item else (os.path.basename(os.path.normpath(item)), item)
         rows.append({"run": label, **summarize(folder)})
     text = table(rows)
+    planning = table(rows, PLANNING_COLUMNS)
     print(text)
+    print(planning)
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "w") as fh:
@@ -141,7 +165,11 @@ def main():
                 "# Turn angles of generated latents per checkpoint\n\nFrames before the last conditioning frame are "
                 "left out. frame: one point per latent frame. token: per 2 x 2 latent patch, with the curvature loss "
                 "(mean 1 - cos) that training minimises. x0_hat: the denoiser's one-step estimate along the sampling "
-                "chain. Written by `scripts/straighten_angles.py`.\n\n" + text
+                "chain. Written by `scripts/straighten_angles.py`.\n\n" + text + "\n## What a planner needs\n\n"
+                "rho: Spearman agreement between latent distance and end-effector distance over all frame pairs of a "
+                "clip, mean over clips. goal distance falls: share of steps along which the squared distance to the "
+                "clip's last latent frame falls, mean over clips (a planner that follows this distance needs every "
+                "step to fall).\n\n" + planning
             )
         print(args.out)
 
