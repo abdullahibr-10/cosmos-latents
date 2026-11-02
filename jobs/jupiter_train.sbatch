@@ -19,6 +19,9 @@
 # job, so that the job ends normally; the steps after the newest checkpoint are then lost. The optimizer state of older
 # checkpoints is deleted, and with KEEP_EVERY=K every older checkpoint whose step is not a multiple of K is deleted
 # entirely. SAMPLE_EVERY changes how often the recipe draws sample videos (every 500 steps); EXTRA adds overrides.
+# EXPERIMENT selects another experiment: ac_bridge_2b_straighten is the recipe plus the curvature loss on the denoiser's
+# one-step prediction of the clean latent (src/cosmos_latents/straighten.py), its weight model.config.straighten_lambda
+# (0.01 by default) given through EXTRA; both dryruns go through cosmos_latents.train, which registers it.
 # Every node starts one torchrun through srun with all its CPUs and its four GPUs (a task sees only one GPU unless
 # CUDA_VISIBLE_DEVICES lists them, JSC's GPU documentation); the nodes meet at the first node (c10d rendezvous). Each
 # node holds one FSDP shard group (model.config.fsdp_shard_size = 4 instead of the recipe's 8, which assumes 8-GPU
@@ -26,6 +29,7 @@
 #   bash jobs/submit.sh --reservation=develbooster --nodes=2 --time=01:00:00 jobs/jupiter_train.sbatch NAME=smoke ITERS=100 SAVE=50 SAMPLE_EVERY=50
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_64_jupiter BATCH=2   # 8 nodes x 4 GPUs x 2 = 64 clips per step
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_jupiter          # 8 nodes x 4 GPUs x 8 = 256 clips per step
+#   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_lambda=0.01"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint
@@ -50,7 +54,8 @@ name="${NAME:-2b_bridge_jupiter}"
 per_node="${SLURM_GPUS_ON_NODE:-$(nvidia-smi -L | wc -l)}"
 gpus="$((per_node * nodes))"
 config=cosmos_predict2/_src/predict2/action/configs/action_conditioned/config.py
-args=(experiment=ac_reason_embeddings_rectified_flow_2b_256_320 "~dataloader_train.dataloaders" job.name="$name"
+experiment="${EXPERIMENT:-ac_reason_embeddings_rectified_flow_2b_256_320}"
+args=(experiment="$experiment" "~dataloader_train.dataloaders" job.name="$name"
   job.wandb_mode=offline trainer.max_iter="${ITERS:-16000}" checkpoint.save_iter="${SAVE:-2000}"
   trainer.grad_accum_iter="${ACCUM:-1}" model.config.fsdp_shard_size="$per_node")
 if [ -n "${BATCH:-}" ]; then args+=(dataloader_train.batch_size="$BATCH"); fi
@@ -65,11 +70,12 @@ if [ ! -d datasets/bridge ] || [ -L datasets/bridge ]; then ln -sfn "$DATA_DIR/b
 [ -d datasets/bridge/annotation/train ] || { echo "no Bridge data in $DATA_DIR/bridge" >&2; exit 1; }
 echo "Bridge: $(ls datasets/bridge/annotation/train | wc -l) training episodes in $(readlink -f datasets/bridge)"
 
-# The config that NVIDIA's trainer resolves (--dryrun writes it to config.yaml under its output folder).
+# The config that NVIDIA's trainer resolves (--dryrun writes it to config.yaml under its output folder), through
+# cosmos_latents.train, which registers our experiments and otherwise runs NVIDIA's script.
 dryrun() {
   local out="$tmp/$1"
   shift
-  IMAGINAIRE_OUTPUT_ROOT="$out" python -m scripts.train --dryrun --config="$config" -- "$@" >"$out.log" 2>&1 \
+  IMAGINAIRE_OUTPUT_ROOT="$out" python -m cosmos_latents.train --dryrun --config="$config" -- "$@" >"$out.log" 2>&1 \
     || { tail -20 "$out.log" >&2; return 1; }
   find "$out" -name config.yaml
 }

@@ -11,6 +11,10 @@ every time, so a resumed run would train on the first clips of that order again.
 CL_BATCH_SIZE set (jobs/bridge_train.sbatch sets them when it resumes), the first pass over the training data starts
 where an uninterrupted run would be, so a run split over several jobs sees the clips of an uninterrupted run.
 
+Before the training starts, cosmos_latents.straighten is imported, which registers our experiments (the Bridge recipe
+with the curvature loss, `experiment=ac_bridge_2b_straighten`) with Hydra's ConfigStore next to NVIDIA's. They exist
+only through this module, so `--dryrun` goes through it as well.
+
 Everything else is NVIDIA's training, unchanged (the main function that scripts/train.py of NVIDIA's repository
 calls). jobs/bridge_train.sbatch starts it from NVIDIA's repository:
     python -m torch.distributed.run --standalone --nproc_per_node=4 -m cosmos_latents.train --config=... -- ...
@@ -64,6 +68,8 @@ def main():
     if batches:
         continue_data_order(batches, int(os.environ["CL_BATCH_SIZE"]))
     from cosmos_oss.scripts.train import main as train
+
+    import cosmos_latents.straighten  # noqa: F401  registers our experiments before the config is composed
 
     train()
 
