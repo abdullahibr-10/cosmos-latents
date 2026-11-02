@@ -50,6 +50,14 @@ def test_straighten_experiment_is_the_recipe_with_our_model():
     assert ours.dataloader_train.batch_size == recipe.dataloader_train.batch_size
 
 
+def test_hidden_state_variant_composes():
+    from cosmos_latents import straighten
+
+    cfg = compose(straighten.EXPERIMENT, "model.config.straighten_on=hidden", "model.config.straighten_block=8")
+    assert cfg.model.config.straighten_on == "hidden"
+    assert cfg.model.config.straighten_block == 8
+
+
 def test_unknown_straighten_key_is_refused():
     from hydra.errors import ConfigCompositionException
 

@@ -341,11 +341,16 @@ points, two turns, $`1 - \cos`$ of each turn, averaged, times `model.config.stra
 paper's). Frame 0 of $`\hat{x}_0`$ is the real conditioning frame. Every 100 steps rank 0 logs both loss terms, the
 ratio of the gradients that the two losses send into $`\hat{v}`$, and the turn angles of $`\hat{x}_0`$ and of the real
 latent (lines `N : straighten | ...`; the `loss` of wandb and of the `iter_speed` lines is the total, `edm_loss` the
-main loss alone). The checkpoints are evaluated like the baseline's, at several steps to see the trend:
+main loss alone). With `model.config.straighten_on=hidden` the loss reads the tokens leaving block
+`model.config.straighten_block` (default 8, counted from 1) instead, a path per token of 2048 values, through the net's
+own `intermediate_feature_ids`: no loss says what these tokens should be, so the curvature loss trains blocks 1 to 8
+without a target to fight, and the output is only changed through them. The checkpoints are evaluated like the
+baseline's, at several steps to see the trend:
 
 ```bash
 bash jobs/submit.sh --reservation=develbooster --nodes=2 --time=01:00:00 jobs/jupiter_train.sbatch NAME=smoke_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=100 SAVE=50 SAMPLE_EVERY=50 EXTRA="model.config.straighten_log_every=20"
 bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_lambda=0.01"
+bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightB EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_on=hidden model.config.straighten_block=8 model.config.straighten_lambda=0.01"
 bash jobs/submit.sh jobs/jupiter_eval.sbatch "EVALS=2b_bridge_256_straightA@4000:0,1,2 2b_bridge_256_straightA@8000:0,1,2 2b_bridge_256_straightA@12000:0,1,2 2b_bridge_256_straightA@16000:0,1,2 2b_bridge_256_straightA@20000:0,1,2"
 ```
 
@@ -370,7 +375,9 @@ experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in t
   $`\sigma`$ = timestep / 1000 the noise level, without modifying the repo. It records every model call for the action
   model and every 5th for the base model (`--record-every`).
 - **Straightening loss.** `StraightenedActionModel` calls NVIDIA's `training_step` unchanged and adds
-  $`\lambda \, \mathcal{L}_{\text{curv}}`$ of $`\hat{x}_0`$ to the loss it returns; NVIDIA's code is not modified. The
+  $`\lambda \, \mathcal{L}_{\text{curv}}`$ of $`\hat{x}_0`$, or of a block's tokens, to the loss it returns; NVIDIA's
+  code is not modified (for the hidden state the model's `denoise` is repeated with the net asked for the block's
+  output, which NVIDIA's net returns after any activation checkpointing of the block, so the loss can train it). The
   experiment is a copy of the recipe's config with the model group swapped, so the recipe's settings (learning rate,
   start checkpoint, conditioning, data) are the same by construction (`tests/test_straighten.py` checks this). A pair
   of steps counts in the loss when both are longer than $`10^{-6}`$, as in the paper's code; on Bridge most 2 x 2
