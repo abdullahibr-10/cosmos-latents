@@ -14,6 +14,7 @@ import torch
 from .video import latent_length
 
 ACTION_CONFIG = "cosmos_predict2/_src/predict2/action/configs/action_conditioned/config.py"
+TRAIN_EXPERIMENT = "ac_reason_embeddings_rectified_flow_2b_256_320"  # the Bridge post-training recipe, as bridge_eval
 
 # robot/action-cond is sampled without classifier-free guidance, as in NVIDIA's benchmark of this checkpoint
 # (cosmos_predict2/_src/predict2/action/inference/inference.py). With the public example's default of 7 the frames
@@ -21,22 +22,26 @@ ACTION_CONFIG = "cosmos_predict2/_src/predict2/action/configs/action_conditioned
 ACTION_GUIDANCE = 0.0
 
 
-def load_pipeline(model_name: str):
+def load_pipeline(model_name: str, checkpoint: str | None = None, experiment: str | None = None):
     """`model_name` as on the repo's CLI ("2B/post-trained", "2B/robot/action-cond"); the "2B/" prefix is optional.
+    With `checkpoint`, a .pt file of EMA weights from one of our Bridge training runs (jobs/jupiter_eval.sbatch converts
+    them) is loaded instead of the released weights, with the config of `experiment` (default: the training recipe),
+    through the same loader as scripts/bridge_eval.py; `model_name` then only says that it is an action model.
 
     Sampling goes through `generate`, not the repo's `generate_vid2world`, so the DiT and the tokenizer stay on the GPU;
     `generate` moves the text encoder to the CPU once the embeddings exist."""
+    import os
+
     from cosmos_predict2._src.predict2.inference.video2world import Video2WorldInference
     from cosmos_predict2.config import MODEL_CHECKPOINTS, MODEL_KEYS
 
-    key = MODEL_KEYS[model_name] if model_name in MODEL_KEYS else MODEL_KEYS["2B/" + model_name]
-    ckpt = MODEL_CHECKPOINTS[key]
-    kwargs = dict(
-        experiment_name=ckpt.experiment,
-        ckpt_path=ckpt.s3.uri,
-        s3_credential_path="",
-        context_parallel_size=1,
-    )
+    if checkpoint:
+        kwargs = dict(experiment_name=experiment or TRAIN_EXPERIMENT, ckpt_path=os.path.abspath(checkpoint))
+    else:
+        key = MODEL_KEYS[model_name] if model_name in MODEL_KEYS else MODEL_KEYS["2B/" + model_name]
+        ckpt = MODEL_CHECKPOINTS[key]
+        kwargs = dict(experiment_name=ckpt.experiment, ckpt_path=ckpt.s3.uri)
+    kwargs.update(s3_credential_path="", context_parallel_size=1)
     if "action" in model_name:
         kwargs["config_file"] = ACTION_CONFIG
     return Video2WorldInference(**kwargs)

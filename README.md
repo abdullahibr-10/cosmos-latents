@@ -152,12 +152,15 @@ src/cosmos_latents/
   data.py                 Bridge and PointMaze loaders, video selection
   video.py                decoding, framing to the model resolution, pixel/latent frame bookkeeping
   metrics.py              turn angle, Spearman distance agreement
+  curvature.py            the paper's per-token curvature loss on a latent, and the one-step estimate x0_hat
+  straighten.py           Bridge recipe plus the curvature loss on x0_hat (experiment ac_bridge_2b_straighten)
+  train.py                NVIDIA's training script with CPU binding, resumable data order, our experiments
   dino.py                 DINOv2 CLS features with the paper's preprocessing
   pca.py, figures.py      2-D views and figure style
   comparison.py           trajectories of the PCA comparison
-scripts/                  exp1_encoder, exp_denoiser (Exp 2/3), report, pca_paths, pca_figures,
-                          wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics and
-                          bridge_train_check (baseline)
+scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoints), report, pca_paths,
+                          pca_figures, wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics
+                          and bridge_train_check (baseline), straighten_angles (angles per checkpoint)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
@@ -330,7 +333,35 @@ bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_64_jupiter BATCH=2 
 bash jobs/submit.sh jobs/jupiter_eval.sbatch "EVALS=released:0,1,2 2b_bridge_64_jupiter@16000:0"
 ```
 
-Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
+Straightening (`src/cosmos_latents/straighten.py`): the experiment `ac_bridge_2b_straighten` is the recipe with the
+curvature loss of *Temporal Straightening for Latent Planning* added on the denoiser's one-step prediction of the clean
+latent, $`\hat{x}_0 = x_\sigma - \sigma \hat{v}`$, computed from the same forward pass as the main loss (no extra
+network pass). The loss is the paper's per-token form: a path per 2 x 2 latent patch (the DiT's token grid), four
+points, two turns, $`1 - \cos`$ of each turn, averaged, times `model.config.straighten_lambda` (0.01 by default, the
+paper's). Frame 0 of $`\hat{x}_0`$ is the real conditioning frame. Every 100 steps rank 0 logs both loss terms, the
+ratio of the gradients that the two losses send into $`\hat{v}`$, and the turn angles of $`\hat{x}_0`$ and of the real
+latent (lines `N : straighten | ...`; the `loss` of wandb and of the `iter_speed` lines is the total, `edm_loss` the
+main loss alone). The checkpoints are evaluated like the baseline's, at several steps to see the trend:
+
+```bash
+bash jobs/submit.sh --reservation=develbooster --nodes=2 --time=01:00:00 jobs/jupiter_train.sbatch NAME=smoke_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=100 SAVE=50 SAMPLE_EVERY=50 EXTRA="model.config.straighten_log_every=20"
+bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_lambda=0.01"
+bash jobs/submit.sh jobs/jupiter_eval.sbatch "EVALS=2b_bridge_256_straightA@4000:0,1,2 2b_bridge_256_straightA@8000:0,1,2 2b_bridge_256_straightA@12000:0,1,2 2b_bridge_256_straightA@16000:0,1,2 2b_bridge_256_straightA@20000:0,1,2"
+```
+
+The turn angles of the generated latents, the quantity the loss is about, come from Exp 3 run on our checkpoints:
+`jobs/jupiter_angles.sbatch` runs `scripts/exp_denoiser.py --checkpoint` (frame 0 + the real actions of the same 100
+training clips, 35 steps, guidance 0) for each checkpoint on one GPU, and `scripts/straighten_angles.py` writes
+`$RESULTS_DIR/bridge/angles/table.md`: per run the mean turn angle per latent frame (Exp 3's number) and per 2 x 2
+patch (what the loss trains), both against the real clip's encoder output, the curvature loss itself, and the angle
+of the one-step estimate along the sampling chain.
+
+```bash
+bash jobs/submit.sh jobs/jupiter_angles.sbatch "ANGLES=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@4000 2b_bridge_256_straightA@12000 2b_bridge_256_straightA@20000"
+```
+
+Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
+experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 
 ## Implementation notes
 
@@ -338,6 +369,12 @@ Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`.
   `get_velocity_fn_from_batch` and stores the clean-latent estimate $`x_0 = x_t - \sigma v`$, with
   $`\sigma`$ = timestep / 1000 the noise level, without modifying the repo. It records every model call for the action
   model and every 5th for the base model (`--record-every`).
+- **Straightening loss.** `StraightenedActionModel` calls NVIDIA's `training_step` unchanged and adds
+  $`\lambda \, \mathcal{L}_{\text{curv}}`$ of $`\hat{x}_0`$ to the loss it returns; NVIDIA's code is not modified. The
+  experiment is a copy of the recipe's config with the model group swapped, so the recipe's settings (learning rate,
+  start checkpoint, conditioning, data) are the same by construction (`tests/test_straighten.py` checks this). A pair
+  of steps counts in the loss when both are longer than $`10^{-6}`$, as in the paper's code; on Bridge most 2 x 2
+  patches are static background, and they dominate the mean.
 - **Action rollouts.** `robot/action-cond` generates 13 frames per call. The PCA comparison chains four calls as
   `examples/action_conditioned.py` does, each starting from the last decoded frame of the previous call.
 - **Guidance.** The action model is sampled with guidance 0, as in NVIDIA's benchmark of this checkpoint

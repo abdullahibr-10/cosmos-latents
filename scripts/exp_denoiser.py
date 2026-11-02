@@ -2,6 +2,8 @@
 
     Exp 2   --model 2B/post-trained     frame 0 + the clip's instruction text
     Exp 3   --model robot/action-cond   frame 0 + the clip's real actions
+    --checkpoint PATH with --model robot/action-cond: the same as Exp 3 with the EMA weights (a model_ema_bf16.pt
+    that jobs/jupiter_eval.sbatch converted) of one of our Bridge training runs, for the angles of a checkpoint
 
 Per clip: z_real [Tl_real, D] (encoder output of the real clip), z_gen [Tl, D] (denoiser output, conditioning frames
 included), x0_steps [S, Tl, D] (the denoiser's clean-latent estimate at S sampling steps, float16) with their noise
@@ -11,6 +13,7 @@ guidance are skipped.
 
     python scripts/exp_denoiser.py --model 2B/post-trained --out $RESULTS_DIR/exp2 --n 100
     python scripts/exp_denoiser.py --model robot/action-cond --out $RESULTS_DIR/exp3 --n 100
+    python scripts/exp_denoiser.py --model robot/action-cond --checkpoint .../iter_000020000/model_ema_bf16.pt --out ...
 """
 
 import argparse
@@ -51,6 +54,8 @@ def prompt_for(meta: dict, mode: str) -> str:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, choices=["2B/post-trained", "2B/pre-trained", "robot/action-cond"])
+    ap.add_argument("--checkpoint", default=None, help="a .pt of EMA weights from our training instead of --model's")
+    ap.add_argument("--experiment", default=None, help="config of --checkpoint (default: the training recipe)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--n", type=int, default=int(os.environ.get("N_CLIPS", 100)))
     ap.add_argument("--split", default="train", choices=["train", "val", "test", "all"])
@@ -72,7 +77,13 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     is_action = "action" in args.model
+    if args.checkpoint and not is_action:
+        ap.error("--checkpoint is for --model robot/action-cond")
     guidance = args.guidance if args.guidance is not None else (ACTION_GUIDANCE if is_action else 3.0)
+    checkpoint = os.path.abspath(args.checkpoint) if args.checkpoint else "released"
+    current = dict(guidance=guidance)  # outputs of the released model made before --checkpoint existed stay valid
+    if args.checkpoint:
+        current["checkpoint"] = checkpoint
 
     def output_for(ann: str) -> str:
         return os.path.join(args.out, os.path.splitext(os.path.basename(ann))[0] + ".npz")
@@ -82,12 +93,12 @@ def main():
         k, n_shards = (int(v) for v in args.shard.split("/"))
         pairs = pairs[k::n_shards]
     total = len(pairs)
-    pairs = [(v, a) for v, a in pairs if not is_current(output_for(a), guidance=guidance)]
-    log.info("%s: %d of %d clips up to date", args.model, total - len(pairs), total)
+    pairs = [(v, a) for v, a in pairs if not is_current(output_for(a), **current)]
+    log.info("%s (%s): %d of %d clips up to date", args.model, checkpoint, total - len(pairs), total)
     if not pairs:
         return
 
-    pipe = load_pipeline(args.model)
+    pipe = load_pipeline(args.model, args.checkpoint, args.experiment)
     model = pipe.model
     n_pix = pixel_frames(model)
     if not args.resolution:
@@ -154,6 +165,7 @@ def main():
             n_frames=np.array(n_pix),
             n_frames_real=np.array(t_real),
             guidance=np.array(guidance),
+            checkpoint=checkpoint,
         )
         log.info(
             "[%d/%d] %s: real %s, generated %s, %d steps recorded",
