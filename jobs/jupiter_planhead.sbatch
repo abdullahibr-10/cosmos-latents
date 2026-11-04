@@ -23,6 +23,7 @@ set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint
 for kv in "$@"; do export "$kv"; done
+n="${N_CLIPS:-2000}"  # before activate.sh: config.sh gives N_CLIPS the default of the Exp 1 to 3 jobs, 100
 echo "$SLURM_JOB_NAME $SLURM_JOB_ID on $(hostname)"
 source "$SLURM_SUBMIT_DIR/setup/activate.sh"
 [ "$CL_SYSTEM" = jupiter ] || { echo "this job is for JUPITER" >&2; exit 1; }
@@ -31,7 +32,6 @@ start_monitor
 trap stop_monitor EXIT
 base="$RESULTS_DIR/bridge/planhead"
 real="$base/real"
-n="${N_CLIPS:-2000}"
 tag="${TAG:-vae}"
 gpus="${SLURM_GPUS_ON_NODE:-$(nvidia-smi -L | wc -l)}"
 logs="$LOG_DIR/$SLURM_JOB_NAME-$SLURM_JOB_ID"
