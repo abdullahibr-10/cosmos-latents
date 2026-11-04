@@ -1,0 +1,398 @@
+"""A planning readout on frozen latents: the post hoc form of the action-consistency loss (loss C).
+
+A small head g maps every latent frame, given as the DiT's token grid, to a vector s of `dim` values. The head and a
+matrix W of unit-norm columns are trained so that, along a real clip,
+    s_k - s_{k-1} ~ W A_k                           (action consistency: a step is linear in the 4 actions between
+                                                    the two latent frames, 28 numbers)
+    corr(|s_i - s_j|, |p_i - p_j|) ~ 1 over frame pairs   (distance alignment with the end-effector position p, the
+                                                    correlation loss of SCALE)
+The unit-norm columns keep the steps of s as large as W A, so s cannot shrink to a constant. Nothing asks the path of
+s to be straight; its turn angle is measured afterwards. The same head reads tokens of any width: 2 x 2 patches of
+the VAE latent (64 values, `curvature.latent_tokens`) or the 2048 values a DiT block leaves per token.
+
+`scripts/plan_head.py` trains the head on real clips and evaluates it, next to the raw latent and the end effector
+itself, on held-out real clips and on generated clips of every checkpoint.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from .metrics import decreasing_share, goal_distance, latent_states, mean_turn_angle, spearman_distance
+from .video import TEMPORAL_STRIDE
+
+ACTION_DIM = 7  # NVIDIA's Bridge actions: translation (3) and rotation (3) in the gripper's frame, scaled by 20,
+# and the gripper state
+CHUNK = TEMPORAL_STRIDE * ACTION_DIM  # the actions between two latent frames, flattened
+ACTION_SCALE = 20.0
+
+
+def gripper_delta(actions: np.ndarray, gripper: np.ndarray) -> np.ndarray:
+    """The actions with the gripper state of the later frame replaced by the change of the gripper state. A state
+    is no step: W A has to be matched by s_k - s_{k-1}, and with a column of unit norm a constant gripper state
+    would ask for a drift of s at constant pose. Only the readout sees this form; the model takes the state."""
+    a = np.array(actions, np.float32)
+    g = np.asarray(gripper, np.float64)
+    a[:, 6] = (g[1:] - g[:-1])[: len(a)]
+    return a
+
+
+def chunk_actions(actions: np.ndarray, n_latent: int) -> np.ndarray:
+    """Actions per pixel step [Tp - 1, 7] -> per latent step [n_latent - 1, 28]: the 4 actions between latent frame
+    k - 1 (pixel frame 4(k - 1)) and k (pixel frame 4k), flattened; missing actions at the end count as zero, as
+    `scripts/exp_denoiser.py` pads them for the model."""
+    need = TEMPORAL_STRIDE * (n_latent - 1)
+    a = np.zeros((need, actions.shape[1]), np.float32)
+    m = min(need, len(actions))
+    a[:m] = actions[:m]
+    return a.reshape(n_latent - 1, -1)
+
+
+def world_actions(state: np.ndarray, gripper: np.ndarray) -> np.ndarray:
+    """Pose differences in the world frame [T - 1, 7], the shape of NVIDIA's actions (`cosmos.bridge_actions`), but
+    not turned into the gripper's frame: translation and rotation (wrapped to [-pi, pi]) scaled by 20, then the
+    gripper state of the later frame. A control: a readout of the absolute pose is exactly linear in these."""
+    state = np.asarray(state, np.float64)
+    d = np.diff(state[:, :6], axis=0) * ACTION_SCALE
+    d[:, 3:6] = (d[:, 3:6] + math.pi * ACTION_SCALE) % (2 * math.pi * ACTION_SCALE) - math.pi * ACTION_SCALE
+    return np.concatenate([d, np.asarray(gripper, np.float64)[1:, None]], axis=1).astype(np.float32)
+
+
+def fold_actions(chunks: np.ndarray) -> np.ndarray:
+    """Chunked actions [K, 28] -> their sum over the clip as one action [7]: the total displacement."""
+    return np.asarray(chunks, np.float64).reshape(-1, ACTION_DIM).sum(0)
+
+
+@dataclasses.dataclass
+class Clip:
+    """One clip at latent frame rate: `tokens` [T, N, C] for the head, `raw` [T, D] (the flattened latent, or the
+    token mean for a DiT block's tokens) for the raw readout, the end-effector position `pos` [T, 3] and the chunked
+    actions [T - 1, 28]."""
+
+    name: str
+    tokens: np.ndarray
+    raw: np.ndarray
+    pos: np.ndarray
+    actions: np.ndarray
+    grid: tuple[int, int]
+
+    @property
+    def frames(self) -> int:
+        return len(self.tokens)
+
+
+def clip_from_latent(
+    name: str, z: np.ndarray, shape: tuple[int, ...], state: np.ndarray, actions: np.ndarray, patch: int = 2
+) -> Clip:
+    """A clip from a flattened latent z [T, C*h*w] with latent shape (C, _, h, w), per-pixel-frame states [Tp, >= 3]
+    and actions [Tp - 1, 7]."""
+    from .curvature import latent_tokens
+
+    c, _, h, w = (int(v) for v in shape)
+    t = len(z)
+    x = torch.from_numpy(np.ascontiguousarray(z, dtype=np.float32)).view(t, c, h, w).permute(1, 0, 2, 3)[None]
+    tokens = np.ascontiguousarray(latent_tokens(x, "patch", patch)[0].numpy())
+    pos = latent_states(np.asarray(state, np.float64)[:, :3], t)
+    # the tokens hold the latent's values in another order; distances, angles and linear fits do not see the order
+    return Clip(name, tokens, tokens.reshape(t, -1), pos, chunk_actions(actions, t), (h // patch, w // patch))
+
+
+def clip_from_tokens(
+    name: str, tokens: np.ndarray, grid: tuple[int, int], state: np.ndarray, actions: np.ndarray
+) -> Clip:
+    """A clip from a DiT block's tokens [T, N, C] on a token grid (h, w)."""
+    tokens = np.asarray(tokens, np.float32)
+    t = len(tokens)
+    pos = latent_states(np.asarray(state, np.float64)[:, :3], t)
+    return Clip(name, tokens, tokens.mean(1), pos, chunk_actions(actions, t), tuple(int(v) for v in grid))
+
+
+class PlanHead(nn.Module):
+    """Tokens [B, T, N, C] on a grid (h, w) -> s [B, T, dim], and W [dim, 28] with unit-norm columns.
+
+    Per token a linear layer to `width` values, then two stride-2 convolutions over the grid (so that where the arm
+    is still counts), and a two-layer MLP."""
+
+    def __init__(self, c_in: int, grid: tuple[int, int], dim: int = 128, width: int = 64, action_dim: int = CHUNK):
+        super().__init__()
+        self.grid = tuple(grid)
+        self.embed = nn.Linear(c_in, width)
+        self.conv = nn.Sequential(
+            nn.Conv2d(width, width, 3, stride=2, padding=1),
+            nn.GELU(),
+            nn.Conv2d(width, width, 3, stride=2, padding=1),
+            nn.GELU(),
+        )
+        h, w = (math.ceil(math.ceil(v / 2) / 2) for v in self.grid)
+        self.out = nn.Sequential(nn.Linear(width * h * w, 256), nn.GELU(), nn.Linear(256, dim))
+        self.V = nn.Parameter(torch.randn(dim, action_dim) / math.sqrt(dim))
+
+    @property
+    def W(self) -> torch.Tensor:
+        return self.V / self.V.norm(dim=0, keepdim=True).clamp_min(1e-6)
+
+    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+        b, t, n, c = tokens.shape
+        if n != self.grid[0] * self.grid[1]:
+            raise ValueError(f"{n} tokens do not fill the grid {self.grid}")
+        x = F.gelu(self.embed(tokens.reshape(b * t, n, c)))
+        x = x.transpose(1, 2).reshape(b * t, -1, *self.grid)
+        x = self.conv(x).flatten(1)
+        return self.out(x).view(b, t, -1)
+
+
+def distance_alignment(s: torch.Tensor, pos: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+    """Mean over clips of 1 - Pearson correlation between |s_i - s_j| and |p_i - p_j| over the pairs of valid frames
+    (clips with fewer than 3 valid frames are left out); s [B, T, dim], pos [B, T, 3], valid [B, T]."""
+    ds = torch.cdist(s, s)
+    dp = torch.cdist(pos, pos)
+    t = s.shape[1]
+    pair = valid[:, :, None] & valid[:, None, :] & torch.triu(torch.ones(t, t, dtype=torch.bool, device=s.device), 1)
+    n = pair.sum((1, 2)).clamp_min(1).to(s.dtype)
+    use = pair.sum((1, 2)) >= 3
+    if not bool(use.any()):
+        return s.sum() * 0.0
+    w = pair.to(s.dtype)
+    mx = (ds * w).sum((1, 2)) / n
+    my = (dp * w).sum((1, 2)) / n
+    x = (ds - mx[:, None, None]) * w
+    y = (dp - my[:, None, None]) * w
+    cov = (x * y).sum((1, 2))
+    r = cov / ((x * x).sum((1, 2)).sqrt() * (y * y).sum((1, 2)).sqrt()).clamp_min(1e-8)
+    return (1.0 - r[use]).mean()
+
+
+def action_consistency(s: torch.Tensor, actions: torch.Tensor, W: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+    """Mean over valid steps of |s_k - s_{k-1} - W A_k|^2; s [B, T, dim], actions [B, T - 1, 28], valid [B, T]."""
+    step = valid[:, 1:] & valid[:, :-1]
+    err = ((s[:, 1:] - s[:, :-1] - actions @ W.T) ** 2).sum(-1)
+    return (err * step).sum() / step.sum().clamp_min(1)
+
+
+def plan_loss(
+    head: PlanHead,
+    tokens: torch.Tensor,
+    actions: torch.Tensor,
+    pos: torch.Tensor,
+    valid: torch.Tensor,
+    lambda_dist: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """(total, action consistency, distance alignment) of a padded batch."""
+    s = head(tokens)
+    act = action_consistency(s, actions, head.W, valid)
+    dist = distance_alignment(s, pos, valid) if lambda_dist else act.detach() * 0.0
+    return act + lambda_dist * dist, act, dist
+
+
+def batch_tensors(clips: list[Clip], device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Clips of different lengths padded to the longest: tokens [B, T, N, C], actions [B, T - 1, 28], pos [B, T, 3],
+    valid [B, T]."""
+    t = max(c.frames for c in clips)
+    n, c_in = clips[0].tokens.shape[1:]
+    tokens = torch.zeros(len(clips), t, n, c_in)
+    actions = torch.zeros(len(clips), t - 1, clips[0].actions.shape[1])
+    pos = torch.zeros(len(clips), t, 3)
+    valid = torch.zeros(len(clips), t, dtype=torch.bool)
+    for i, clip in enumerate(clips):
+        k = clip.frames
+        tokens[i, :k] = torch.from_numpy(clip.tokens)
+        actions[i, : k - 1] = torch.from_numpy(clip.actions)
+        pos[i, :k] = torch.from_numpy(clip.pos.astype(np.float32))
+        valid[i, :k] = True
+    return tokens.to(device), actions.to(device), pos.to(device), valid.to(device)
+
+
+@dataclasses.dataclass
+class TrainLog:
+    epoch: int
+    train_act: float
+    train_dist: float
+    val_act: float
+    val_dist: float
+
+
+def fit_head(
+    head: PlanHead,
+    train: list[Clip],
+    val: list[Clip],
+    epochs: int = 100,
+    batch_size: int = 64,
+    lr: float = 1e-3,
+    lambda_dist: float = 1.0,
+    seed: int = 0,
+    device=None,
+    log=print,
+) -> list[TrainLog]:
+    """Adam over `epochs` passes of the training clips; the head ends with the weights of the epoch with the lowest
+    validation loss (the training clips' when there are no validation clips)."""
+    device = device or next(head.parameters()).device
+    rng = np.random.default_rng(seed)
+    opt = torch.optim.Adam(head.parameters(), lr=lr)
+    best, best_state, logs = math.inf, None, []
+    for epoch in range(1, epochs + 1):
+        head.train()
+        order = rng.permutation(len(train))
+        sums = np.zeros(2)
+        count = 0
+        for i in range(0, len(order), batch_size):
+            batch = [train[j] for j in order[i : i + batch_size]]
+            total, act, dist = plan_loss(head, *batch_tensors(batch, device), lambda_dist)
+            opt.zero_grad(set_to_none=True)
+            total.backward()
+            opt.step()
+            sums += (float(act.detach()) * len(batch), float(dist.detach()) * len(batch))
+            count += len(batch)
+        v_act, v_dist = evaluate_loss(head, val or train, batch_size, lambda_dist, device)
+        logs.append(TrainLog(epoch, sums[0] / count, sums[1] / count, v_act, v_dist))
+        score = v_act + lambda_dist * v_dist
+        if score < best:
+            best, best_state = score, {k: v.detach().clone() for k, v in head.state_dict().items()}
+        log(
+            f"epoch {epoch:3d} | train act {sums[0] / count:.4f} dist {sums[1] / count:.4f} | "
+            f"val act {v_act:.4f} dist {v_dist:.4f}{' *' if score == best else ''}"
+        )
+    if best_state is not None:
+        head.load_state_dict(best_state)
+    head.eval()
+    return logs
+
+
+@torch.no_grad()
+def evaluate_loss(
+    head: PlanHead, clips: list[Clip], batch_size: int, lambda_dist: float, device
+) -> tuple[float, float]:
+    head.eval()
+    sums, count = np.zeros(2), 0
+    for i in range(0, len(clips), batch_size):
+        batch = clips[i : i + batch_size]
+        _, act, dist = plan_loss(head, *batch_tensors(batch, device), lambda_dist)
+        sums += (float(act) * len(batch), float(dist) * len(batch))
+        count += len(batch)
+    return tuple(sums / max(count, 1))
+
+
+@torch.no_grad()
+def head_states(head: PlanHead, clip: Clip, device=None) -> np.ndarray:
+    """s [T, dim] of one clip."""
+    device = device or next(head.parameters()).device
+    return head(torch.from_numpy(clip.tokens)[None].to(device))[0].cpu().numpy().astype(np.float64)
+
+
+# Readouts: a function clip -> s [T, d] and a matrix W [d, 28] so that s_k - s_{k-1} ~ W A_k.
+
+
+def fit_linear(states: list[np.ndarray], actions: list[np.ndarray], alpha: float = 1e-3) -> np.ndarray:
+    """W [d, 28] of the ridge fit s_k - s_{k-1} ~ W A_k over all steps of the clips, accumulated clip by clip (the
+    raw latent has 20,480 values per frame)."""
+    k = actions[0].shape[1]
+    g, c = np.zeros((k, k)), None
+    for s, a in zip(states, actions):
+        a = np.asarray(a, np.float64)
+        ds = np.diff(np.asarray(s, np.float64), axis=0)
+        g += a.T @ a
+        c = a.T @ ds if c is None else c + a.T @ ds
+    g = g + alpha * np.trace(g) / k * np.eye(k)
+    return np.linalg.solve(g, c).T
+
+
+@dataclasses.dataclass
+class Readout:
+    name: str
+    states: callable  # Clip -> s [T, d] float64
+    W: np.ndarray  # [d, 28]
+
+
+def r_squared(states: list[np.ndarray], actions: list[np.ndarray], W: np.ndarray) -> float:
+    """1 - residual / variance of the steps s_k - s_{k-1} against W A_k over all steps of the clips."""
+    res, sq, total, n = 0.0, 0.0, None, 0
+    for s, a in zip(states, actions):
+        ds = np.diff(np.asarray(s, np.float64), axis=0)
+        res += ((ds - np.asarray(a, np.float64) @ W.T) ** 2).sum()
+        sq += (ds**2).sum()
+        total = ds.sum(0) if total is None else total + ds.sum(0)
+        n += len(ds)
+    if n == 0:
+        return float("nan")
+    var = sq - (total**2).sum() / n  # sum of squared deviations from the mean step
+    return float(1.0 - res / max(var, 1e-30))
+
+
+def recover_total_action(s: np.ndarray, W: np.ndarray, W_pinv: np.ndarray | None = None) -> np.ndarray:
+    """The total action [7] a planner with linear dynamics would read off the clip: the least-norm chunked actions
+    with sum W A = s_T - s_0, folded into one action. `W_pinv` is the pseudo-inverse of W, computed when not given."""
+    if W_pinv is None:
+        W_pinv = np.linalg.pinv(W)
+    return fold_actions((W_pinv @ (s[-1] - s[0]))[None])
+
+
+def translation_error(recovered: np.ndarray, real: np.ndarray) -> tuple[float, float]:
+    """(relative error, cosine) of the recovered total translation against the real one, both [7]."""
+    r, t = recovered[:3], real[:3]
+    nt = np.linalg.norm(t)
+    if nt < 1e-9:
+        return float("nan"), float("nan")
+    return float(np.linalg.norm(r - t) / nt), float(r @ t / max(np.linalg.norm(r) * nt, 1e-30))
+
+
+def evaluate_readout(readout: Readout, clips: list[Clip]) -> dict[str, float]:
+    """What a planner needs, mean over clips: rho (Spearman agreement of state distance with end-effector distance),
+    the turn angle of the path of s, the share of steps along which the distance to the last frame falls, the action
+    R^2 over all steps, and the error of the total translation recovered from s_T - s_0 (median, and mean cosine)."""
+    states = [readout.states(c) for c in clips]
+    rho = [spearman_distance(s, c.pos) for s, c in zip(states, clips) if c.frames >= 3]
+    angle = [mean_turn_angle(s) for s in states if len(s) >= 3]
+    falls = [decreasing_share(goal_distance(s)) for s in states if len(s) >= 2]
+    err, cos = [], []
+    W_pinv = np.linalg.pinv(readout.W)
+    for s, c in zip(states, clips):
+        e, k = translation_error(recover_total_action(s, readout.W, W_pinv), fold_actions(c.actions))
+        err.append(e)
+        cos.append(k)
+    return {
+        "clips": len(clips),
+        "frames": float(np.mean([c.frames for c in clips])),
+        "rho": float(np.nanmean(rho)) if rho else float("nan"),
+        "turn angle (deg)": float(np.nanmean(angle)) if angle else float("nan"),
+        "goal distance falls": float(np.nanmean(falls)) if falls else float("nan"),
+        "action R2": r_squared(states, [c.actions for c in clips], readout.W),
+        "translation error": float(np.nanmedian(err)) if err else float("nan"),
+        "translation cosine": float(np.nanmean(cos)) if cos else float("nan"),
+    }
+
+
+COLUMNS = [
+    "set",
+    "readout",
+    "clips",
+    "frames",
+    "rho",
+    "turn angle (deg)",
+    "goal distance falls",
+    "action R2",
+    "translation error",
+    "translation cosine",
+]
+
+
+def fmt(column: str, value) -> str:
+    if isinstance(value, str):
+        return value
+    if column == "clips":
+        return str(value)
+    if column == "goal distance falls":
+        return f"{100 * value:.0f}%"
+    if column in ("rho", "action R2", "translation cosine", "translation error"):
+        return f"{value:.2f}"
+    return f"{value:.1f}"
+
+
+def table(rows: list[dict], columns: list[str] = COLUMNS) -> str:
+    lines = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
+    lines += ["| " + " | ".join(fmt(c, r[c]) for c in columns) + " |" for r in rows]
+    return "\n".join(lines) + "\n"

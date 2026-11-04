@@ -154,13 +154,15 @@ src/cosmos_latents/
   metrics.py              turn angle, Spearman distance agreement
   curvature.py            the paper's per-token curvature loss on a latent, and the one-step estimate x0_hat
   straighten.py           Bridge recipe plus the curvature loss on x0_hat (experiment ac_bridge_2b_straighten)
+  planhead.py             planning readout on frozen latents: head, action-consistency and distance losses, metrics
   train.py                NVIDIA's training script with CPU binding, resumable data order, our experiments
   dino.py                 DINOv2 CLS features with the paper's preprocessing
   pca.py, figures.py      2-D views and figure style
   comparison.py           trajectories of the PCA comparison
 scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoints), report, pca_paths,
                           pca_figures, wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics
-                          and bridge_train_check (baseline), straighten_angles (angles per checkpoint)
+                          and bridge_train_check (baseline), straighten_angles (angles per checkpoint),
+                          plan_head (the planning readout, trained and evaluated)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
@@ -365,6 +367,28 @@ the distance to the clip's last frame falls, for the real and the generated late
 
 ```bash
 bash jobs/submit.sh jobs/jupiter_angles.sbatch "ANGLES=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@4000 2b_bridge_256_straightA@12000 2b_bridge_256_straightA@20000"
+```
+
+Planning readout (`src/cosmos_latents/planhead.py`, `scripts/plan_head.py`): the post hoc form of an
+action-consistency loss, on frozen latents, before any training with it. A small head (a linear layer per token, two
+stride-2 convolutions over the 16 x 20 token grid, an MLP; 128 values per latent frame) is trained on the VAE latents
+of 2,000 real training clips so that its step between two latent frames is linear in the four actions between them,
+$`s_k - s_{k-1} \approx W A_k`$ with $`W`$ of unit-norm columns (so that the steps cannot shrink away; the gripper
+state in the actions is replaced by its change, a state being no step), and so that its distances correlate with
+end-effector distances (the correlation loss of SCALE). Nothing asks the path to be straight. `jobs/jupiter_planhead.sbatch`
+encodes the clips (`exp1_encoder.py --no-frames`, one shard per GPU) and trains and evaluates the head on one GPU;
+`$RESULTS_DIR/bridge/planhead/<TAG>/results.md` has, per set of clips and for three readouts (the end effector itself,
+the raw latent with a least-squares $`W`$, the head), rho, the turn angle of the path, the share of steps along which
+the goal distance falls, the action $`R^2`$, and the error of the total translation a planner with linear dynamics
+reads off $`s_T - s_0`$. The sets are the training clips, held-out real clips, and the real and the generated clips
+of the released model's Exp 3 and of each checkpoint's angles run: a generated clip that moved as its actions say
+gives the same translation as its real clip. `--actions world` is a control with pose differences in the world frame
+instead of NVIDIA's actions in the gripper's frame.
+
+```bash
+bash jobs/submit.sh --reservation=develbooster --time=00:30:00 jobs/jupiter_planhead.sbatch N_CLIPS=40 TAG=smoke "EXTRA=--epochs 3"
+bash jobs/submit.sh jobs/jupiter_planhead.sbatch
+bash jobs/submit.sh jobs/jupiter_planhead.sbatch TAG=world "EXTRA=--actions world"
 ```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the

@@ -1,9 +1,11 @@
 """Exp 1: VAE encoder output for real Bridge clips.
 
 Per clip: z_clip [Tl, D] (the clip encoded as one video, the space the DiT works in), z_frame [T, D] (every frame
-encoded alone), and the robot state per frame.
+encoded alone; left out with --no-frames, which makes the clip latents of many clips for scripts/plan_head.py in a
+fraction of the time), and the robot state per frame. Clips whose output exists are skipped.
 
     python scripts/exp1_encoder.py --out $RESULTS_DIR/exp1 --n 100
+    python scripts/exp1_encoder.py --out $RESULTS_DIR/bridge/planhead/real --n 2000 --no-frames --shard 0/4
 """
 
 import argparse
@@ -34,11 +36,16 @@ def main():
     ap.add_argument("--model", default="2B/post-trained", help="checkpoint whose tokenizer is used (all share it)")
     ap.add_argument("--resolution", default="256,320", help="H,W")
     ap.add_argument("--max-frames", type=int, default=49)
+    ap.add_argument("--no-frames", action="store_true", help="do not encode every frame alone (no z_frame)")
+    ap.add_argument("--shard", default=None, help="k/n: every n-th clip starting at k, for parallel jobs")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     res = tuple(int(x) for x in args.resolution.split(","))
 
     pairs = list_bridge(args.data, args.n, seed=args.seed, split=args.split)
+    if args.shard:
+        k, n_shards = (int(v) for v in args.shard.split("/"))
+        pairs = pairs[k::n_shards]
     total = len(pairs)
     pairs = [(v, a) for v, a in pairs if not os.path.exists(os.path.join(args.out, clip_name(a) + ".npz"))]
     log.info("%d of %d clips done; encoding the rest at %s", total - len(pairs), total, res)
@@ -57,16 +64,16 @@ def main():
             continue
         video = to_model_video(frames[:T], res)
         z_clip = encode(model, video)[0]
-        z_frame = encode_frames(model, video)
+        frames_alone = {} if args.no_frames else {"z_frame": encode_frames(model, video).reshape(T, -1).numpy()}
         os.makedirs(args.out, exist_ok=True)
         np.savez_compressed(
             out,
             z_clip=flatten(z_clip).numpy(),
-            z_frame=z_frame.reshape(T, -1).numpy(),
             state=np.asarray(meta["state"])[:T],
             gripper=np.asarray(meta["continuous_gripper_state"])[:T],
             latent_shape=np.array(z_clip.shape),
             n_frames=np.array(T),
+            **frames_alone,
         )
         log.info("[%d/%d] %s: %d frames -> %s", i, len(pairs), name, T, tuple(z_clip.shape))
 
