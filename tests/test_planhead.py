@@ -1,4 +1,6 @@
 import os
+import pathlib
+import subprocess
 import sys
 
 import numpy as np
@@ -7,6 +9,7 @@ import torch
 
 from cosmos_latents.planhead import (
     COLUMNS,
+    LOCAL_COLUMNS,
     PlanHead,
     Readout,
     action_consistency,
@@ -20,13 +23,25 @@ from cosmos_latents.planhead import (
     fit_linear,
     fold_actions,
     head_states,
+    local_rows,
+    local_table,
+    loco_linear,
+    loo_linear,
     recover_total_action,
+    step_actions,
     table,
     world_actions,
 )
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 from plan_head import load_folder, split  # noqa: E402
+
+# the scripts, run as programs, need the package on the path as the tests have it
+ENV = {
+    **os.environ,
+    "PYTHONPATH": os.pathsep.join(filter(None, [str(SCRIPTS.parent / "src"), os.environ.get("PYTHONPATH")])),
+}
 
 C, H, W = 16, 8, 10  # latent shape: token grid 4 x 5
 D = C * H * W
@@ -218,3 +233,98 @@ def test_denoiser_folder_without_generated_clips(tmp_path):
         load_folder(str(tmp_path / "real"), "world", generated=True)
     with pytest.raises(FileNotFoundError):
         load_folder(str(tmp_path / "none"), "world")
+
+
+def test_step_actions_sum_the_chunk():
+    chunks = np.arange(2 * 28, dtype=np.float32).reshape(2, 28)
+    a = step_actions(chunks)
+    assert a.shape == (2, 7)
+    np.testing.assert_array_equal(a[0], chunks[0].reshape(4, 7).sum(0))
+
+
+def test_per_clip_fit_finds_scene_dependent_linear_dynamics():
+    """Every clip moves its readout by its own rotation of the world actions: linear within a clip, not across."""
+    rng = np.random.default_rng(6)
+    states, actions = [], []
+    for _ in range(12):
+        state, grip = motion(rng)
+        a = chunk_actions(world_actions(state, grip), 13)
+        q, _ = np.linalg.qr(rng.normal(size=(8, 8)))  # this clip's own map from the 7 summed actions
+        s = np.concatenate([np.zeros((1, 8)), (step_actions(a) @ q[:7]).cumsum(0)])
+        states.append(s)
+        actions.append(a)
+    per_clip = [loo_linear(s, step_actions(a)) for s, a in zip(states, actions)]
+    assert np.median([r for r, _ in per_clip]) > 0.95
+    assert np.mean([k for _, k in per_clip]) > 0.97
+    across = loco_linear(states, [step_actions(a) for a in actions])
+    assert np.median([r for r, _ in across]) < 0.3
+    # a readout with no action structure fails both ways
+    noise = [rng.normal(size=s.shape) for s in states]
+    assert np.median([loo_linear(s, step_actions(a))[0] for s, a in zip(noise, actions)]) < 0.2
+
+
+def test_local_rows_and_table():
+    rng = np.random.default_rng(7)
+    mixing = rng.normal(size=(9, D))
+    clips = []
+    for i in range(6):
+        state, grip = motion(rng)
+        clips.append(
+            clip_from_latent(f"c{i}", latent_of(state, mixing, rng), (C, 0, H, W), state, world_actions(state, grip))
+        )
+    readout = Readout("end effector", lambda c: c.pos, fit_linear([c.pos for c in clips], [c.actions for c in clips]))
+    rows = local_rows("held-out real", readout, clips, min_steps=8)
+    assert [r["fit"] for r in rows] == ["per clip, leave one step out", "global, leave one clip out"]
+    assert rows[0]["clips"] == 6 and rows[0]["steps per clip"] == 12.0
+    assert rows[0]["median R2"] > 0.99 and rows[1]["median R2"] > 0.99  # the position is linear in world actions
+    assert local_rows("x", readout, clips, min_steps=20) == []
+    text = local_table(rows)
+    assert text.splitlines()[0].count("|") == len(LOCAL_COLUMNS) + 1
+    assert "| 100% |" in text.splitlines()[2]
+
+
+def test_local_script_on_a_trained_head(tmp_path):
+    rng = np.random.default_rng(8)
+    mixing = rng.normal(size=(9, D))
+    write_clips(tmp_path / "real", 60, rng, mixing)
+    write_clips(tmp_path / "ckpt", 6, rng, mixing, kind="denoiser")
+    out = tmp_path / "out"
+    subprocess.run(
+        [
+            sys.executable,
+            SCRIPTS / "plan_head.py",
+            "--train",
+            str(tmp_path / "real"),
+            "--eval",
+            f"ck={tmp_path / 'ckpt'}",
+            "--out",
+            str(out),
+            "--actions",
+            "world",
+            "--dim",
+            "32",
+            "--width",
+            "16",
+            "--epochs",
+            "3",
+            "--device",
+            "cpu",
+        ],
+        check=True,
+        capture_output=True,
+        env=ENV,
+    )
+    assert (out / "head.pt").exists()
+    result = subprocess.run(
+        [sys.executable, SCRIPTS / "plan_head_local.py", "--head", str(out), "--sets", "held-out real", "train"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=ENV,
+    )
+    text = (out / "local.md").read_text()
+    # the 6 evaluation clips share their names with 6 training clips, which are left out: 54 remain, 5 held out
+    assert "| held-out real | end effector | per clip, leave one step out | 5 |" in text
+    assert "| train | head | global, leave one clip out | 49 |" in text
+    assert text.count("\n| ") == 13  # the header line and 2 sets x 3 readouts x 2 fits
+    assert "local.md" in result.stdout

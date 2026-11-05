@@ -162,7 +162,8 @@ src/cosmos_latents/
 scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoints), report, pca_paths,
                           pca_figures, wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics
                           and bridge_train_check (baseline), straighten_angles (angles per checkpoint),
-                          plan_head (the planning readout, trained and evaluated)
+                          plan_head (the planning readout, trained and evaluated), plan_head_local (is it
+                          linear in the actions within one clip)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
@@ -389,6 +390,20 @@ instead of NVIDIA's actions in the gripper's frame.
 bash jobs/submit.sh --reservation=develbooster --time=00:30:00 jobs/jupiter_planhead.sbatch N_CLIPS=40 TAG=smoke "EXTRA=--epochs 3"
 bash jobs/submit.sh jobs/jupiter_planhead.sbatch
 bash jobs/submit.sh jobs/jupiter_planhead.sbatch TAG=world "EXTRA=--actions world"
+```
+
+The first run found no single $`W`$ across clips (action $`R^2`$ far below zero for the head, 0.84 for the end
+effector itself with NVIDIA's gripper-frame actions), while the distance term held (rho 0.82 held out, 0.87 on the
+4-frame clips, against 0.54 and 0.73 for the raw latent) and the generated clips of every checkpoint scored like the
+real ones. `scripts/plan_head_local.py` then asks whether $`W`$ exists per clip: on the held-out clips with at least
+8 steps, every step is predicted by a $`W`$ fitted on the clip's other steps (leave one step out), next to the global
+fit where the clip is predicted by a $`W`$ fitted on all other clips, both with the four actions of a chunk summed
+into one. A high per-clip $`R^2`$ next to a low global one means the action effect is fixed within a scene and
+differs between scenes (Bridge has many camera placements), which a $`W`$ read from the first frame could serve.
+`jobs/jupiter_planlocal.sbatch` runs it for the trained heads on the CPU of one node:
+
+```bash
+bash jobs/submit.sh jobs/jupiter_planlocal.sbatch          # -> $RESULTS_DIR/bridge/planhead/{vae,world}/local.md
 ```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the

@@ -396,3 +396,120 @@ def table(rows: list[dict], columns: list[str] = COLUMNS) -> str:
     lines = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
     lines += ["| " + " | ".join(fmt(c, r[c]) for c in columns) + " |" for r in rows]
     return "\n".join(lines) + "\n"
+
+
+# Is a readout linear in the actions within one clip? Leave-one-out fits per clip, against a global fit, with the
+# four actions of a chunk summed into one (7 numbers per step, so that a clip of 8 to 12 steps can be fitted).
+
+
+def step_actions(chunks: np.ndarray) -> np.ndarray:
+    """Chunked actions [K, 28] -> one action per latent step [K, 7], the sum of the chunk's 4 actions."""
+    return np.asarray(chunks, np.float64).reshape(len(chunks), TEMPORAL_STRIDE, ACTION_DIM).sum(1)
+
+
+def _ridge_solve(g: np.ndarray, c: np.ndarray, alpha: float) -> np.ndarray:
+    """W^T [k, d] from the normal equations g = a^T a, c = a^T y, with a ridge of `alpha` times the mean diagonal."""
+    k = len(g)
+    return np.linalg.solve(g + alpha * np.trace(g) / k * np.eye(k), c)
+
+
+def _fit_score(ds: np.ndarray, pred: np.ndarray) -> tuple[float, float]:
+    """(R^2 against the clip's mean step, mean cosine between predicted and real steps)."""
+    res = ((ds - pred) ** 2).sum()
+    var = ((ds - ds.mean(0)) ** 2).sum()
+    cos = (ds * pred).sum(1) / np.maximum(np.linalg.norm(ds, axis=1) * np.linalg.norm(pred, axis=1), 1e-30)
+    return float(1.0 - res / max(var, 1e-30)), float(cos.mean())
+
+
+def loo_linear(s: np.ndarray, actions: np.ndarray, alpha: float = 1e-2) -> tuple[float, float]:
+    """Leave-one-step-out linear fit of the steps of one clip, s [T, d] and step actions [T - 1, k]: every step is
+    predicted by W fitted on the clip's other steps. Returns (R^2, mean cosine)."""
+    ds = np.diff(np.asarray(s, np.float64), axis=0)
+    a = np.asarray(actions, np.float64)
+    g, c = a.T @ a, a.T @ ds
+    pred = np.empty_like(ds)
+    for k in range(len(ds)):
+        pred[k] = a[k] @ _ridge_solve(g - np.outer(a[k], a[k]), c - np.outer(a[k], ds[k]), alpha)
+    return _fit_score(ds, pred)
+
+
+def loco_linear(states: list[np.ndarray], actions: list[np.ndarray], alpha: float = 1e-2) -> list[tuple[float, float]]:
+    """Leave-one-clip-out global linear fit: every clip's steps are predicted by one W fitted on all other clips.
+    Returns (R^2, mean cosine) per clip, scored like `loo_linear`."""
+    parts = []
+    g, c = None, None
+    for s, a in zip(states, actions):
+        ds = np.diff(np.asarray(s, np.float64), axis=0)
+        a = np.asarray(a, np.float64)
+        gi, ci = a.T @ a, a.T @ ds
+        parts.append((ds, a, gi, ci))
+        g = gi if g is None else g + gi
+        c = ci if c is None else c + ci
+    out = []
+    for ds, a, gi, ci in parts:
+        out.append(_fit_score(ds, a @ _ridge_solve(g - gi, c - ci, alpha)))
+    return out
+
+
+LOCAL_COLUMNS = [
+    "set",
+    "readout",
+    "fit",
+    "clips",
+    "steps per clip",
+    "median R2",
+    "mean R2",
+    "clips with R2 > 0.5",
+    "cosine",
+]
+
+
+def local_rows(
+    set_name: str, readout: Readout, clips: list[Clip], min_steps: int = 8, alpha: float = 1e-2
+) -> list[dict]:
+    """Two rows for a readout on the clips with at least `min_steps` steps: the per-clip leave-one-step-out fit and
+    the global leave-one-clip-out fit, both on the chunk-summed actions."""
+    use = [c for c in clips if c.frames - 1 >= min_steps]
+    if not use:
+        return []
+    states = [readout.states(c) for c in use]
+    actions = [step_actions(c.actions) for c in use]
+    per_clip = [loo_linear(s, a, alpha) for s, a in zip(states, actions)]
+    rows = []
+    for fit, scores in (
+        ("per clip, leave one step out", per_clip),
+        ("global, leave one clip out", loco_linear(states, actions, alpha)),
+    ):
+        r2 = np.array([r for r, _ in scores])
+        rows.append(
+            {
+                "set": set_name,
+                "readout": readout.name,
+                "fit": fit,
+                "clips": len(use),
+                "steps per clip": float(np.mean([c.frames - 1 for c in use])),
+                "median R2": float(np.median(r2)),
+                "mean R2": float(r2.mean()),
+                "clips with R2 > 0.5": float((r2 > 0.5).mean()),
+                "cosine": float(np.mean([k for _, k in scores])),
+            }
+        )
+    return rows
+
+
+def fmt_local(column: str, value) -> str:
+    if isinstance(value, str):
+        return value
+    if column == "clips":
+        return str(value)
+    if column == "clips with R2 > 0.5":
+        return f"{100 * value:.0f}%"
+    if column == "steps per clip":
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
+def local_table(rows: list[dict]) -> str:
+    lines = ["| " + " | ".join(LOCAL_COLUMNS) + " |", "|" + "|".join("---" for _ in LOCAL_COLUMNS) + "|"]
+    lines += ["| " + " | ".join(fmt_local(c, r[c]) for c in LOCAL_COLUMNS) + " |" for r in rows]
+    return "\n".join(lines) + "\n"
