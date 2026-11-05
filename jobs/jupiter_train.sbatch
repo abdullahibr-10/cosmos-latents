@@ -22,7 +22,8 @@
 # EXPERIMENT selects another experiment: ac_bridge_2b_straighten is the recipe plus the curvature loss on the denoiser's
 # one-step prediction of the clean latent, or with model.config.straighten_on=hidden on the tokens leaving block
 # model.config.straighten_block (src/cosmos_latents/straighten.py); its weight model.config.straighten_lambda (0.01 by
-# default) and these keys are given through EXTRA; both dryruns go through cosmos_latents.train, which registers it.
+# default), or model.config.straighten_alpha for the convex form (1 - alpha) main + alpha curv of the weight ablation,
+# and these keys are given through EXTRA; both dryruns go through cosmos_latents.train, which registers it.
 # Every node starts one torchrun through srun with all its CPUs and its four GPUs (a task sees only one GPU unless
 # CUDA_VISIBLE_DEVICES lists them, JSC's GPU documentation); the nodes meet at the first node (c10d rendezvous). Each
 # node holds one FSDP shard group (model.config.fsdp_shard_size = 4 instead of the recipe's 8, which assumes 8-GPU
@@ -32,6 +33,7 @@
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_jupiter          # 8 nodes x 4 GPUs x 8 = 256 clips per step
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_lambda=0.01"
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightB EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_on=hidden model.config.straighten_block=8 model.config.straighten_lambda=0.01"
+#   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_alpha02 EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=0.2"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint

@@ -18,6 +18,12 @@ cosmos_latents.curvature (the paper's per-token form) to it, read at one of two 
 No extra network pass either way. The weights, the optimizer, the checkpoints and the evaluation are the same as the
 baseline's; a run with lambda = 0 is the baseline, with the angles logged.
 
+Two ways to weight the two terms: `total = main + straighten_lambda * curv` (the paper's form, the default), or with
+`straighten_alpha` in (0, 1) the convex form of the weight ablation, `total = (1 - alpha) * main + alpha * curv`,
+which is the first form with lambda = alpha / (1 - alpha) up to a factor on the whole loss (Adam does not see such a
+factor). With alpha set, straighten_lambda is not used. wandb's `loss` is the total either way, `edm_loss` the main
+loss alone.
+
 Every `straighten_log_every` steps rank 0 logs, for its own batch: the two loss terms, the mean turn angle per token
 and per whole frame of what the loss reads, the angles of x0_hat (always) and of the real x0 for reference, and for A
 the ratio of the gradients that the two losses send into v_hat, where both enter the network (for B the main loss
@@ -25,7 +31,7 @@ does not pass through the hidden state in a way that is cheap to measure, so the
 
 `register()` adds a model group and the experiment `ac_bridge_2b_straighten`, NVIDIA's Bridge recipe
 (cosmos_predict2.experiments.base.action) with this model. Overrides: model.config.straighten_lambda=0.05,
-model.config.straighten_on=hidden model.config.straighten_block=8, and so on.
+model.config.straighten_alpha=0.2, model.config.straighten_on=hidden model.config.straighten_block=8, and so on.
 """
 
 from __future__ import annotations
@@ -61,6 +67,7 @@ STRAIGHTEN_ON = ("x0_hat", "hidden")
 @attrs.define(slots=False)
 class StraightenConfig(Video2WorldModelRectifiedFlowConfig):
     straighten_lambda: float = 0.0  # weight of the curvature loss; 0 trains the baseline and only logs the angles
+    straighten_alpha: float = 0.0  # in (0, 1): total = (1 - alpha) main + alpha curv instead, lambda unused
     straighten_on: str = "x0_hat"  # x0_hat: the one-step prediction of the clean latent; hidden: a block's tokens
     straighten_block: int = 8  # hidden: the block whose output tokens the loss reads, 1-based
     straighten_tokens: str = "patch"  # x0_hat: a path per 2x2 patch (the DiT token grid), per frame, or per pixel
@@ -74,7 +81,17 @@ class StraightenConfig(Video2WorldModelRectifiedFlowConfig):
         assert self.straighten_on in STRAIGHTEN_ON, f"straighten_on must be one of {STRAIGHTEN_ON}"
         assert self.straighten_tokens in TOKEN_MODES, f"straighten_tokens must be one of {TOKEN_MODES}"
         assert self.straighten_lambda >= 0
+        assert 0 <= self.straighten_alpha < 1, "straighten_alpha must be 0 (off) or in (0, 1)"
         assert self.straighten_block >= 1
+
+
+def term_weights(cfg) -> tuple[float, float]:
+    """(weight of the main loss, weight of the curvature loss) in the total. `cfg` is the model's config, which
+    Hydra hands over as a DictConfig, not as a StraightenConfig, so this is not a method."""
+    alpha = float(cfg.straighten_alpha)
+    if alpha > 0:
+        return 1.0 - alpha, alpha
+    return 1.0, float(cfg.straighten_lambda)
 
 
 class StraightenedActionModel(ActionVideo2WorldModelRectifiedFlow):
@@ -149,7 +166,8 @@ class StraightenedActionModel(ActionVideo2WorldModelRectifiedFlow):
         else:
             z = latent_tokens(x0_hat, cfg.straighten_tokens, cfg.straighten_patch)
         curv, cos, w = curvature_loss(z, cfg.straighten_eps, weight)
-        total = loss + cfg.straighten_lambda * curv
+        w_main, w_curv = term_weights(cfg)
+        total = w_main * loss + w_curv * curv
 
         output_batch["curv_loss"] = curv.detach()
         output_batch["main_loss"] = loss.detach()
@@ -170,15 +188,23 @@ class StraightenedActionModel(ActionVideo2WorldModelRectifiedFlow):
     def _log_straightening(self, iteration, loss, curv, cos, w, z, vt_pred, x0_hat, x0, sigma, weight) -> None:
         cfg = self.config
         stats = curvature_stats(cos, w)
-        scaled = cfg.straighten_lambda * curv
+        w_main, w_curv = term_weights(cfg)
+        main_term, curv_term = w_main * loss, w_curv * curv
         if cfg.straighten_on == "hidden":
             where, ratio_text = f"block {cfg.straighten_block}", "grad into v_hat: n/a for the hidden state"
         else:
             where = f"x0_hat {cfg.straighten_tokens}"
-            g_curv = self._output_grad_norm(scaled, vt_pred) if cfg.straighten_lambda > 0 else 0.0
-            g_main = self._output_grad_norm(loss, vt_pred)
+            g_curv = self._output_grad_norm(curv_term, vt_pred) if w_curv > 0 else 0.0
+            g_main = self._output_grad_norm(main_term, vt_pred)
             ratio = g_curv / g_main if g_main and g_main == g_main else float("nan")
             ratio_text = f"grad into v_hat: curv/main {ratio:.3f} ({g_curv:.3e}/{g_main:.3e})"
+        if cfg.straighten_alpha > 0:
+            terms = (
+                f"main {float(loss):.4f} x (1 - alpha) {w_main:g} = {float(main_term):.4f}"
+                f" | curv {float(curv):.4f} x alpha {w_curv:g} = {float(curv_term):.4f}"
+            )
+        else:
+            terms = f"main {float(loss):.4f} | curv {float(curv):.4f} x lambda {w_curv:g} = {float(curv_term):.4f}"
         with torch.no_grad():
             x0 = x0.float()
             # the whole frame as one point: all tokens of a frame flattened
@@ -190,10 +216,8 @@ class StraightenedActionModel(ActionVideo2WorldModelRectifiedFlow):
             ref_frame = mean_turn_angle(x0, "frame", eps=cfg.straighten_eps)
             mean_sigma = float(sigma.mean())
             used = float(weight.mean())
-            main_value, curv_value, scaled_value = float(loss), float(curv), float(scaled)
         log.info(
-            f"{iteration} : straighten | main {main_value:.4f} | curv {curv_value:.4f}"
-            f" x lambda {cfg.straighten_lambda:g} = {scaled_value:.4f} | {ratio_text}"
+            f"{iteration} : straighten | {terms} | {ratio_text}"
             f" | angle {where} token {stats.mean_angle:.1f} frame {frame_read:.1f}"
             f" | angle x0_hat patch {hat_patch:.1f} frame {hat_frame:.1f}"
             f" | angle x0 patch {ref_patch:.1f} frame {ref_frame:.1f}"

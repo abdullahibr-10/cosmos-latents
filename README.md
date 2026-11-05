@@ -357,6 +357,18 @@ bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightB EXPER
 bash jobs/submit.sh jobs/jupiter_eval.sbatch "EVALS=2b_bridge_256_straightA@4000:0,1,2 2b_bridge_256_straightA@8000:0,1,2 2b_bridge_256_straightA@12000:0,1,2 2b_bridge_256_straightA@16000:0,1,2 2b_bridge_256_straightA@20000:0,1,2"
 ```
 
+Weight ablation: `model.config.straighten_alpha` in (0, 1) weights the two terms as $`(1 - \alpha)\,L_{\text{main}} +
+\alpha\,L_{\text{curv}}`$ instead of $`L_{\text{main}} + \lambda L_{\text{curv}}`$; the two are the same up to a factor on
+the whole loss (which Adam does not see) with $`\lambda = \alpha / (1 - \alpha)`$, so the runs with $`\lambda`$ 0.01 and
+0.1 stand for $`\alpha`$ 0.01 and 0.091. The log line then reads `main m x (1 - alpha) ... | curv c x alpha ...`. A
+20k-step run needs one 12-hour job and a continuation with the same NAME (the job stops 10 minutes before its limit
+and the continuation finishes the remaining steps, or ends at once when the run is complete):
+
+```bash
+for a in 0.05 0.2; do n="2b_bridge_256_alpha${a/./}"; t=$(bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=$n EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=$a"); bash jobs/submit.sh --dependency=afterany:$t jobs/jupiter_train.sbatch NAME=$n EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=$a"; done
+for a in 0.3 0.4 0.5; do bash jobs/submit.sh jobs/jupiter_train.sbatch NAME="2b_bridge_256_alpha${a/./}" EXPERIMENT=ac_bridge_2b_straighten ITERS=8000 EXTRA="model.config.straighten_alpha=$a"; done
+```
+
 The turn angles of the generated latents, the quantity the loss is about, come from Exp 3 run on our checkpoints:
 `jobs/jupiter_angles.sbatch` runs `scripts/exp_denoiser.py --checkpoint` (frame 0 + the real actions of the same 100
 training clips, 35 steps, guidance 0) for each checkpoint on one GPU, and `scripts/straighten_angles.py` writes

@@ -58,6 +58,15 @@ def test_hidden_state_variant_composes():
     assert cfg.model.config.straighten_block == 8
 
 
+def test_convex_weighting_composes():
+    from cosmos_latents import straighten
+
+    cfg = compose(straighten.EXPERIMENT, "model.config.straighten_alpha=0.2")
+    assert cfg.model.config.straighten_alpha == 0.2
+    assert straighten.term_weights(cfg.model.config) == (0.8, 0.2)
+    assert straighten.term_weights(compose(straighten.EXPERIMENT).model.config) == (1.0, 0.01)
+
+
 def test_unknown_straighten_key_is_refused():
     from hydra.errors import ConfigCompositionException
 
