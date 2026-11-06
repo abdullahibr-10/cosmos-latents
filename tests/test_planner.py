@@ -1,0 +1,124 @@
+import json
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from cosmos_latents.planner import (
+    GRIPPER,
+    SUMMARY_COLUMNS,
+    action_std,
+    cem,
+    costs,
+    psnr,
+    score,
+    summarize,
+    table,
+    translation_agreement,
+)
+
+SCRIPTS = os.path.join(os.path.dirname(__file__), "..", "scripts")
+ENV = {
+    **os.environ,
+    "PYTHONPATH": os.pathsep.join(filter(None, [os.path.join(SCRIPTS, "..", "src"), os.environ.get("PYTHONPATH")])),
+}
+
+
+def toy_world(actions: np.ndarray) -> np.ndarray:
+    """A readout that is the hand position: frame 0 at the origin, then the position after every 4 actions."""
+    pos = np.cumsum(actions[:, :3], axis=0)
+    return np.concatenate([np.zeros((1, 3)), pos[3::4]])
+
+
+def test_costs_and_score():
+    s = np.array([[0.0, 0.0], [3.0, 0.0], [0.0, 4.0], [1.0, 1.0]])
+    goal = np.array([1.0, 1.0])
+    path, end = costs(s, goal)
+    assert end == 0.0 and path == pytest.approx((np.hypot(2, 1) + np.hypot(1, 3)) / 3)
+    sc = score(lambda a: s, np.zeros((12, 7)), goal)
+    assert sc.end_cost == 0.0 and sc.actions.dtype == np.float32
+
+
+def test_cem_moves_towards_the_goal_and_keeps_the_gripper():
+    rng = np.random.default_rng(0)
+    real = np.zeros((12, 7), np.float32)
+    real[:, :3] = rng.normal(size=3) * 0.3  # a constant velocity
+    real[:, GRIPPER] = 0.7
+    goal = toy_world(real)[-1]
+    result = cem(toy_world, goal, steps=12, std=np.full(7, 0.3), gripper=0.7, samples=24, rounds=3, seed=1)
+    assert result.evaluations == 72
+    assert np.all(result.best.actions[:, GRIPPER] == 0.7)
+    first = min(c.path_cost for c in result.rounds[0])
+    assert result.best.path_cost <= first
+    still_cost = score(toy_world, np.zeros((12, 7)), goal).end_cost
+    assert result.best.end_cost < 0.5 * still_cost
+    cos, ratio = translation_agreement(result.best.actions, real)
+    assert cos > 0.8 and 0.5 < ratio < 1.5
+
+
+def test_translation_agreement_and_prior():
+    a = np.zeros((4, 7))
+    a[:, 0] = 1.0
+    b = np.zeros((4, 7))
+    b[:, 0] = 2.0
+    assert translation_agreement(a, b) == (pytest.approx(1.0), pytest.approx(0.5))
+    assert all(np.isnan(translation_agreement(a, np.zeros((4, 7)))))
+    std = action_std([np.ones((5, 7)), -np.ones((5, 7))])
+    np.testing.assert_allclose(std, 1.0)
+
+
+def test_psnr():
+    a = np.full((3, 8, 8), 100, np.uint8)
+    assert psnr(a, a) == float("inf")
+    b = a.copy()
+    b[0, 0, 0] = 110
+    assert 50 < psnr(a, b) < 80
+
+
+def test_summary_table_and_the_table_mode(tmp_path):
+    clips = [
+        dict(
+            cost_real=1.0,
+            cost_planned=0.8,
+            cost_still=2.0,
+            progress_real=0.9,
+            progress_planned=0.7,
+            progress_still=0.0,
+            translation_cosine=0.9,
+            length_ratio=1.1,
+            psnr_real=25.0,
+            psnr_planned=22.0,
+            psnr_still=18.0,
+        ),
+        dict(
+            cost_real=1.0,
+            cost_planned=1.2,
+            cost_still=2.0,
+            progress_real=0.8,
+            progress_planned=0.6,
+            progress_still=0.1,
+            translation_cosine=0.5,
+            length_ratio=0.7,
+            psnr_real=24.0,
+            psnr_planned=21.0,
+            psnr_still=17.0,
+        ),
+    ]
+    s = summarize(clips)
+    assert s["clips"] == 2 and s["planned beats real"] == 0.5 and s["cost planned"] == pytest.approx(1.0)
+    text = table([{"run": "x", **s}])
+    assert text.splitlines()[0].count("|") == len(SUMMARY_COLUMNS) + 1
+    assert text.splitlines()[2].startswith("| x | 2 | 1.00 | 1.00 | 2.00 | 50% |")
+    run = tmp_path / "released"
+    run.mkdir()
+    (run / "summary.json").write_text(json.dumps({"settings": {}, "summary": s}))
+    out = tmp_path / "table.md"
+    subprocess.run(
+        [sys.executable, os.path.join(SCRIPTS, "plan_test.py"), "--table", f"released={run}", "--out", str(out)],
+        check=True,
+        capture_output=True,
+        env=ENV,
+    )
+    assert "| released | 2 |" in out.read_text()

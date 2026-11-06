@@ -155,6 +155,7 @@ src/cosmos_latents/
   curvature.py            the paper's per-token curvature loss on a latent, and the one-step estimate x0_hat
   straighten.py           Bridge recipe plus the curvature loss on x0_hat (experiment ac_bridge_2b_straighten)
   planhead.py             planning readout on frozen latents: head, action-consistency and distance losses, metrics
+  planner.py              sampling planner (cross-entropy method) over action sequences, costs, planning metrics
   train.py                NVIDIA's training script with CPU binding, resumable data order, our experiments
   dino.py                 DINOv2 CLS features with the paper's preprocessing
   pca.py, figures.py      2-D views and figure style
@@ -163,7 +164,7 @@ scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoi
                           pca_figures, wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics
                           and bridge_train_check (baseline), straighten_angles (angles per checkpoint),
                           plan_head (the planning readout, trained and evaluated), plan_head_local (is it
-                          linear in the actions within one clip)
+                          linear in the actions within one clip), plan_test (the offline planning test)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
@@ -365,9 +366,10 @@ the whole loss (which Adam does not see) with $`\lambda = \alpha / (1 - \alpha)`
 and the continuation finishes the remaining steps, or ends at once when the run is complete):
 
 ```bash
-for a in 0.05 0.2; do n="2b_bridge_256_alpha${a/./}"; t=$(bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=$n EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=$a"); bash jobs/submit.sh --dependency=afterany:$t jobs/jupiter_train.sbatch NAME=$n EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=$a"; done
-for a in 0.3 0.4 0.5; do bash jobs/submit.sh jobs/jupiter_train.sbatch NAME="2b_bridge_256_alpha${a/./}" EXPERIMENT=ac_bridge_2b_straighten ITERS=8000 EXTRA="model.config.straighten_alpha=$a"; done
+for a in 0.05 0.2 0.3 0.4 0.5; do n="2b_bridge_256_alpha${a/./}"; t=$(bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=$n EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=$a"); bash jobs/submit.sh --dependency=afterany:$t jobs/jupiter_train.sbatch NAME=$n EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=$a"; done
 ```
+
+(A run reached 20,000 steps in one 9-hour job; the continuation then ends at once.)
 
 The turn angles of the generated latents, the quantity the loss is about, come from Exp 3 run on our checkpoints:
 `jobs/jupiter_angles.sbatch` runs `scripts/exp_denoiser.py --checkpoint` (frame 0 + the real actions of the same 100
@@ -416,6 +418,30 @@ differs between scenes (Bridge has many camera placements), which a $`W`$ read f
 
 ```bash
 bash jobs/submit.sh jobs/jupiter_planlocal.sbatch          # -> $RESULTS_DIR/bridge/planhead/{vae,world}/local.md
+```
+
+On the real clips, the raw latent showed no linear action structure at all, the head's steps a weak global one
+(least-squares $`R^2`$ 0.38 to 0.49, a better fit than the trained $`W`$ with its unit-norm columns reached), and
+the per-clip fit, with 9 steps per clip, is too noisy to say more. The linear action model is not pursued further;
+the distance part of the readout is.
+
+Offline planning test (`src/cosmos_latents/planner.py`, `scripts/plan_test.py`): the question every loss is
+finally judged by. On a Bridge test clip, frame 0 is the start and frame 12 the goal (one call of the model, 12
+actions, 4 latent frames; over this horizon the real hand gets closer to the goal in 96% of the steps). A sampling
+planner (cross-entropy method: 16 action sequences per round from a Gaussian per step and action dimension with the
+training clips' standard deviation, the gripper held at its start state, the top quarter refit, 2 rounds, one noise
+seed per clip) imagines each sequence with the model and takes as its cost the mean distance of the imagined latent
+frames to the goal in the readout of `plan_head.py` (path cost). The demonstration's own actions and zero actions are
+scored the same way. `summary.md` per model and `table.md` over models give the costs, the share of clips where the
+planner's cost is at most the demonstration's, the progress towards the goal in the readout, the planned total
+translation against the real one (cosine, length ratio) and the PSNR of the imagined end frame against the real one
+under the planned, the real and zero actions; the PSNR under the real actions is the model's own faithfulness, the
+ceiling. `jobs/jupiter_plantest.sbatch` runs one model per GPU (`PLANS` as `ANGLES` above), about 15 minutes per clip,
+resumable:
+
+```bash
+bash jobs/submit.sh --time=00:40:00 jobs/jupiter_plantest.sbatch N_CLIPS=1 SAMPLES=2 ROUNDS=1 NUM_STEPS=5 "PLANS=released 2b_bridge_256_jupiter@20000"   # smoke
+bash jobs/submit.sh jobs/jupiter_plantest.sbatch "PLANS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@20000 2b_bridge_256_straightA01@20000"
 ```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
