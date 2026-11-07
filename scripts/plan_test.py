@@ -6,11 +6,12 @@ Per clip of the Bridge test split: frame 0 is the start, frame 12 the goal (one 
 latent frames; on this horizon the real hand gets closer to the goal in 96% of the steps). An action sequence is
 scored by imagining the 13 frames from frame 0 under it, reading s of the imagined latent frames with the head, and
 taking the mean distance to s(goal) (path cost; the distance of the last frame is the terminal cost). The planner is
-the cross-entropy method of cosmos_latents.planner: K sequences per round from a Gaussian per step and action
-dimension (the standard deviation of the training clips' actions, the gripper held at its start state), the top
-quarter refit, ROUNDS rounds, the same noise seed for every generation of a clip, so that candidates differ in their
-actions only. Scored next to it: the demonstration's own actions (what the planner should find) and zero actions
-(standing still).
+the cross-entropy method of cosmos_latents.planner: K sequences per round from a Gaussian (the standard deviation of
+the training clips' actions, the gripper held at its start state), the top quarter refit, ROUNDS rounds, the same
+noise seed for every generation of a clip, so that candidates differ in their actions only. --proposal steps draws
+every step on its own; --proposal velocity draws one velocity per segment of the sequence plus small per-step noise,
+the shape of Bridge demonstrations. Scored next to it: the demonstration's own actions (what the planner should find)
+and zero actions (standing still).
 
 Per clip (<clip>.npz): the planned and the real actions, the three costs, the progress towards the goal in the
 readout (1 - distance of the imagined end frame to the goal / distance of the start frame), the total translation of
@@ -48,7 +49,7 @@ from cosmos_latents.cosmos import (
 from cosmos_latents.curvature import latent_tokens
 from cosmos_latents.data import is_current, list_bridge
 from cosmos_latents.planhead import PlanHead
-from cosmos_latents.planner import action_std, cem, psnr, score, summarize, table, translation_agreement
+from cosmos_latents.planner import PROPOSALS, action_std, cem, psnr, score, summarize, table, translation_agreement
 from cosmos_latents.video import read_video, to_model_video
 
 log = logging.getLogger("plan_test")
@@ -160,7 +161,22 @@ def main():
     ap.add_argument("--actions-from", default=None, help="exp1 clips for the action prior (default: the head's)")
     ap.add_argument("--samples", type=int, default=16, help="sequences per round")
     ap.add_argument("--rounds", type=int, default=2)
-    ap.add_argument("--cost", default="path", choices=["path", "end"])
+    ap.add_argument(
+        "--cost",
+        default="path",
+        choices=["path", "end", "both"],
+        help="path: mean distance of the imagined frames "
+        "to the goal (rewards getting there early); end: the last frame; both: their mean",
+    )
+    ap.add_argument(
+        "--proposal",
+        default="steps",
+        choices=list(PROPOSALS),
+        help="steps: every step drawn on its own; velocity: "
+        "one velocity per segment plus per-step noise (demonstration-shaped sequences)",
+    )
+    ap.add_argument("--segments", type=int, default=1, help="velocity proposals: segments per sequence")
+    ap.add_argument("--noise", type=float, default=0.3, help="velocity proposals: per-step noise, times the std")
     ap.add_argument("--num-steps", type=int, default=int(os.environ.get("NUM_STEPS", 35)))
     ap.add_argument("--guidance", type=float, default=ACTION_GUIDANCE)
     ap.add_argument("--resolution", default="256,320", help="H,W")
@@ -179,6 +195,9 @@ def main():
         samples=args.samples,
         rounds=args.rounds,
         cost=args.cost,
+        proposal=args.proposal,
+        segments=args.segments,
+        noise=args.noise,
         num_steps=args.num_steps,
         guidance=args.guidance,
         seed=args.seed,
@@ -227,6 +246,9 @@ def main():
                 rounds=args.rounds,
                 seed=args.seed,
                 cost=args.cost,
+                proposal=args.proposal,
+                segments=args.segments,
+                noise=args.noise,
             )
             planned = result.best
             still = np.zeros_like(actions_real)

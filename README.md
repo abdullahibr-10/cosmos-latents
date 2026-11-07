@@ -444,6 +444,21 @@ bash jobs/submit.sh --time=00:40:00 jobs/jupiter_plantest.sbatch N_CLIPS=1 SAMPL
 bash jobs/submit.sh jobs/jupiter_plantest.sbatch "PLANS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@20000 2b_bridge_256_straightA01@20000"
 ```
 
+First result (16 clips, 16 x 2 sequences, path cost): the demonstration's actions cost 0.27, standing still 0.53, the
+planner's choice 0.36, on the released model and the baseline alike, so the cost separates good actions from bad
+ones with nothing trained inside Cosmos; the search is the weak part (progress 0.39 against the demonstration's
+0.83). Every straightened checkpoint up to α 0.2 plans like the baseline; α 0.3 and 0.4 collapsed between 16k and
+20k steps and no longer follow the actions (progress 0.43 and 0.25 under the real actions). The stronger search has
+two changes: `--proposal velocity` draws one velocity per sequence (`--segments` of them) plus small per-step noise,
+the shape of Bridge demonstrations, instead of 12 independent steps, and `--cost both` adds the terminal distance to
+the path cost, because the path cost alone rewards arriving early and makes the planner overshoot (on a toy world the
+planned length is 1.27 times the demonstration's with the path cost and 1.03 with both):
+
+```bash
+bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_velocity PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"
+bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_steps64 PROPOSAL=steps COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"   # the same budget with independent steps
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 

@@ -12,10 +12,15 @@
 # for each model of PLANS on one GPU, four at a time on one node, into $RESULTS_DIR/bridge/plantest/<RUN>; then the
 # table $RESULTS_DIR/bridge/plantest/table.md over every run there. PLANS as ANGLES of jobs/jupiter_angles.sbatch:
 # released, or NAME@ITER of a training run (its EMA weights converted here when not there yet). SAMPLES sequences per
-# round and ROUNDS rounds of the planner, NUM_STEPS sampling steps per generation; clips already done are skipped, so
-# a job that ran out of time is resubmitted as it was. About 15 minutes per clip with the defaults.
+# round and ROUNDS rounds of the planner, PROPOSAL steps (every step drawn on its own) or velocity (one velocity per
+# segment, SEGMENTS of them, plus per-step noise), COST path, end or both (what the planner minimises), NUM_STEPS
+# sampling steps per generation; PLAN_DIR another folder
+# under $RESULTS_DIR/bridge than plantest, to keep settings apart. Clips already done are skipped, so a job that ran
+# out of time is resubmitted as it was. About 6 seconds per generation: 16 x 2 sequences are 4 minutes per clip, 64 x 3
+# about 20.
 #   bash jobs/submit.sh --reservation=develbooster --time=00:40:00 jobs/jupiter_plantest.sbatch N_CLIPS=1 SAMPLES=2 ROUNDS=1 NUM_STEPS=5 "PLANS=released 2b_bridge_256_jupiter@20000"
 #   bash jobs/submit.sh jobs/jupiter_plantest.sbatch "PLANS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@20000 2b_bridge_256_straightA01@20000"
+#   bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_velocity PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint
@@ -29,11 +34,14 @@ source "$SLURM_SUBMIT_DIR/setup/activate.sh"
 refresh_dates
 start_monitor
 trap stop_monitor EXIT
-base="$RESULTS_DIR/bridge/plantest"
+base="$RESULTS_DIR/bridge/${PLAN_DIR:-plantest}"
 head="${HEAD:-$RESULTS_DIR/bridge/planhead/vae}"
 [ -f "$head/head.pt" ] || { echo "no head in $head (jobs/jupiter_planhead.sbatch trains it)" >&2; exit 1; }
 samples="${SAMPLES:-16}"
 rounds="${ROUNDS:-2}"
+proposal="${PROPOSAL:-steps}"
+segments="${SEGMENTS:-1}"
+cost="${COST:-path}"
 gpus="${SLURM_GPUS_ON_NODE:-$(nvidia-smi -L | wc -l)}"
 logs="$LOG_DIR/$SLURM_JOB_NAME-$SLURM_JOB_ID"
 mkdir -p "$logs" "$base"
@@ -99,7 +107,7 @@ on_gpu() {
 }
 
 # One model per GPU at a time, item i on GPU i mod $gpus.
-echo "${#items[@]} model(s), $n clips, $samples x $rounds sequences, $steps steps, head $head, on $gpus GPUs, logs in $logs"
+echo "${#items[@]} model(s), $n clips, $samples x $rounds $proposal sequences ($segments segment(s)), cost $cost, $steps steps, head $head, on $gpus GPUs, into $base, logs in $logs"
 failed="$logs/failed"
 : >"$failed"
 pids=()
@@ -111,7 +119,8 @@ for ((g = 0; g < gpus && g < ${#items[@]}; g++)); do
       if [ "$dir" = - ]; then weights=(); else weights=(--checkpoint "$dir/model_ema_bf16.pt"); fi
       echo "$(date +%T) GPU $g: $run (${weights[1]:-released}) into $base/$run"
       if on_gpu "$g" python "$PROJECT_DIR/scripts/plan_test.py" --head "$head" "${weights[@]}" --out "$base/$run" \
-        --n "$n" --samples "$samples" --rounds "$rounds" --num-steps "$steps" ${EXTRA:-} >"$log" 2>&1; then
+        --n "$n" --samples "$samples" --rounds "$rounds" --proposal "$proposal" --segments "$segments" --cost "$cost" \
+        --num-steps "$steps" ${EXTRA:-} >"$log" 2>&1; then
         echo "$(date +%T) GPU $g: $run done"
       else
         echo "$(date +%T) GPU $g: $run FAILED, end of $log:"

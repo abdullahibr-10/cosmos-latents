@@ -1,10 +1,14 @@
 """A sampling planner (cross-entropy method) over action sequences, with a world model that imagines each sequence
 and a cost read from the imagined frames. Nothing here touches Cosmos; `scripts/plan_test.py` plugs it in.
 
-The planner is deliberately plain: K sequences drawn per round from a Gaussian per step and action dimension, the
-top quarter refit the mean and the standard deviation, `rounds` rounds, the best sequence ever scored is kept. The
-gripper dimension is not planned: it stays at the value of the start frame (a state, not a step). Costs are what a
-latent planner uses: the mean distance of the imagined frames to the goal in the readout (path cost, the better of
+The planner is deliberately plain: K sequences drawn per round from a Gaussian, the top quarter refit the mean and
+the standard deviation, `rounds` rounds, the best sequence ever scored is kept. Two kinds of proposals:
+    steps      every step drawn on its own (12 x 6 numbers); sequences zigzag, as 12 independent draws do
+    velocity   one velocity per segment of the sequence (`segments`, default 1), repeated over its steps, plus a
+               small per-step noise; the search runs over the segment velocities (6 x segments numbers). Bridge
+               demonstrations are close to constant velocity over 12 steps, so this is where the good sequences are.
+The gripper dimension is not planned: it stays at the value of the start frame (a state, not a step). Costs are what
+a latent planner uses: the mean distance of the imagined frames to the goal in the readout (path cost, the better of
 the two in the Fraunhofer JEPA paper) and the distance of the last imagined frame (terminal cost).
 """
 
@@ -18,12 +22,16 @@ import numpy as np
 GRIPPER = 6  # index of the gripper state in NVIDIA's 7-dimensional actions
 
 
+PROPOSALS = ("steps", "velocity")
+
+
 @dataclasses.dataclass
 class Scored:
     actions: np.ndarray  # [T, 7]
     path_cost: float
     end_cost: float
     s: np.ndarray  # the readout of the imagined frames, [frames, dim]
+    params: np.ndarray | None = None  # what the search drew for this sequence (the segment velocities), if any
 
 
 def costs(s: np.ndarray, s_goal: np.ndarray, first: int = 1) -> tuple[float, float]:
@@ -50,6 +58,19 @@ class CEMResult:
         return sum(len(r) for r in self.rounds)
 
 
+def segment_of_step(steps: int, segments: int) -> np.ndarray:
+    """Which segment each of `steps` steps belongs to, segments of (nearly) equal length."""
+    return (np.arange(steps) * segments) // steps
+
+
+def expand_velocity(params: np.ndarray, steps: int, noise: np.ndarray, gripper: float) -> np.ndarray:
+    """Segment velocities [segments, 7] -> actions [steps, 7]: each step takes its segment's velocity plus `noise`
+    [steps, 7] (zero for a noiseless expansion); the gripper is set to `gripper`."""
+    a = np.asarray(params, np.float64)[segment_of_step(steps, len(params))] + noise
+    a[:, GRIPPER] = gripper
+    return a
+
+
 def cem(
     imagine: Callable[[np.ndarray], np.ndarray],
     s_goal: np.ndarray,
@@ -62,29 +83,48 @@ def cem(
     std_floor: float = 0.1,
     seed: int = 0,
     cost: str = "path",
+    proposal: str = "steps",
+    segments: int = 1,
+    noise: float = 0.3,
 ) -> CEMResult:
-    """Plan `steps` actions: round 1 draws `samples` sequences from N(0, std) per step (std [7], gripper fixed),
-    later rounds from the mean and the standard deviation of the elites of the round before (std not below
-    `std_floor` times the initial std). The sequence with the lowest `cost` ("path" or "end") over all rounds wins."""
+    """Plan `steps` actions. Round 1 draws `samples` sequences from N(0, std) (std [7] per action dimension, the
+    gripper fixed), later rounds from the mean and the standard deviation of the elites of the round before (not
+    below `std_floor` times the initial std). With proposal "steps" the search runs over every step; with "velocity"
+    over `segments` velocities per sequence, each repeated over its steps with per-step noise of `noise` times std.
+    The sequence with the lowest `cost` over all rounds wins: "path" (mean distance of the imagined frames to the
+    goal, which also rewards getting there early), "end" (the last frame only) or "both" (their mean)."""
+    if proposal not in PROPOSALS:
+        raise ValueError(f"proposal must be one of {PROPOSALS}, got {proposal!r}")
     rng = np.random.default_rng(seed)
     std = np.asarray(std, np.float64)
-    mean = np.zeros((steps, len(std)))
-    sd = np.tile(std, (steps, 1))
-    floor = std_floor * np.tile(std, (steps, 1))
+    rows = steps if proposal == "steps" else segments
+    mean = np.zeros((rows, len(std)))
+    sd = np.tile(std, (rows, 1))
+    floor = std_floor * np.tile(std, (rows, 1))
     n_elite = max(2, int(round(elite_share * samples)))
-    key = (lambda c: c.path_cost) if cost == "path" else (lambda c: c.end_cost)
+    key = {
+        "path": lambda c: c.path_cost,
+        "end": lambda c: c.end_cost,
+        "both": lambda c: 0.5 * (c.path_cost + c.end_cost),
+    }[cost]
     history, best = [], None
     for _ in range(rounds):
         scored = []
         for _k in range(samples):
-            a = mean + sd * rng.normal(size=mean.shape)
-            a[:, GRIPPER] = gripper
-            scored.append(score(imagine, a, s_goal))
+            params = mean + sd * rng.normal(size=mean.shape)
+            if proposal == "steps":
+                a = params.copy()
+                a[:, GRIPPER] = gripper
+            else:
+                a = expand_velocity(params, steps, noise * std * rng.normal(size=(steps, len(std))), gripper)
+            sc = score(imagine, a, s_goal)
+            sc.params = params
+            scored.append(sc)
         history.append(scored)
         ranked = sorted(scored, key=key)
         if best is None or key(ranked[0]) < key(best):
             best = ranked[0]
-        elites = np.stack([c.actions for c in ranked[:n_elite]]).astype(np.float64)
+        elites = np.stack([c.params for c in ranked[:n_elite]]).astype(np.float64)
         mean = elites.mean(0)
         sd = np.maximum(elites.std(0), floor)
     return CEMResult(best, history)
