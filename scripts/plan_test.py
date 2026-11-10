@@ -302,6 +302,8 @@ def main():
 
     records = []
     for f in sorted(glob.glob(os.path.join(args.out, "*.npz"))):
+        if not is_current(f, **settings):
+            continue  # a clip made with other settings (a smoke, an earlier planner) does not enter the summary
         with np.load(f) as x:
             if all(k in x.files for k in RECORD_KEYS):
                 records.append({k: float(x[k]) for k in RECORD_KEYS})

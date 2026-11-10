@@ -164,7 +164,8 @@ scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoi
                           pca_figures, wall_select and wall_pca (Wall environment), bridge_eval, bridge_metrics
                           and bridge_train_check (baseline), straighten_angles (angles per checkpoint),
                           plan_head (the planning readout, trained and evaluated), plan_head_local (is it
-                          linear in the actions within one clip), plan_test (the offline planning test)
+                          linear in the actions within one clip), plan_test (the offline planning test),
+                          plan_diagnose (search or cost: why the planner stops short)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
@@ -457,6 +458,18 @@ planned length is 1.27 times the demonstration's with the path cost and 1.03 wit
 ```bash
 bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_velocity PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"
 bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_steps64 PROPOSAL=steps COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"   # the same budget with independent steps
+```
+
+With 64 x 3 sequences the planner's progress rose from 0.37 to 0.60 with independent steps and to 0.68 with velocity
+proposals (the demonstration: 0.83), its direction agreement to 0.86, and its sequences cost no more than the
+demonstration's; but it overshoots, 1.5 times the demonstration's translation, and its imagined end frame stays
+further from the real one (PSNR 19.5 against 24). `scripts/plan_diagnose.py` says whether that is the search or the
+cost: per clip, whether the planner's best sequence costs more than the demonstration's actions (search short) or
+costs no more while its end frame is further from the real one (cost fooled), and, along the real clips, whether the
+readout's distance to a goal flattens once the hand has passed it. `jobs/jupiter_plandiag.sbatch` runs it on one node:
+
+```bash
+bash jobs/submit.sh jobs/jupiter_plandiag.sbatch "PLANS=velocity_released=$RESULTS_DIR/bridge/plantest_velocity/released velocity_baseline=$RESULTS_DIR/bridge/plantest_velocity/2b_bridge_256_jupiter_020000"   # -> $RESULTS_DIR/bridge/plantest_diagnose.md
 ```
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
