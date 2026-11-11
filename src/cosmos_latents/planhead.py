@@ -64,6 +64,42 @@ def world_actions(state: np.ndarray, gripper: np.ndarray) -> np.ndarray:
     return np.concatenate([d, np.asarray(gripper, np.float64)[1:, None]], axis=1).astype(np.float32)
 
 
+def euler_to_rotm(euler: torch.Tensor) -> torch.Tensor:
+    """Rotation matrices [..., 3, 3] from Euler angles [..., 3] in NVIDIA's convention (dataset_utils.euler2rotm):
+    R = Rz(gamma) Ry(beta) Rx(alpha) for angles (alpha, beta, gamma)."""
+    a, b, c = euler.unbind(-1)
+    one, zero = torch.ones_like(a), torch.zeros_like(a)
+    rx = torch.stack([one, zero, zero, zero, a.cos(), -a.sin(), zero, a.sin(), a.cos()], -1).view(*a.shape, 3, 3)
+    ry = torch.stack([b.cos(), zero, b.sin(), zero, one, zero, -b.sin(), zero, b.cos()], -1).view(*a.shape, 3, 3)
+    rz = torch.stack([c.cos(), -c.sin(), zero, c.sin(), c.cos(), zero, zero, zero, one], -1).view(*a.shape, 3, 3)
+    return rz @ ry @ rx
+
+
+def integrate_actions(actions: torch.Tensor, scale: float = ACTION_SCALE) -> torch.Tensor:
+    """Gripper positions [B, K + 1, 3] from NVIDIA's actions [B, K, 7], which are the translation and the rotation
+    from one frame to the next in the gripper's own frame, scaled by `scale`: p_k = p_{k-1} + R_{k-1} t_k and
+    R_k = R_{k-1} Rot(r_k), from the origin with the identity orientation. The start pose is unknown, so the positions
+    are the recorded ones rotated and shifted together, and every distance between two of them is the recorded one.
+    The gripper column is not used."""
+    a = actions.detach().to(torch.float64) / scale
+    b = a.shape[0]
+    rot = torch.eye(3, dtype=a.dtype, device=a.device).expand(b, 3, 3)
+    pos = torch.zeros(b, 3, dtype=a.dtype, device=a.device)
+    out = [pos]
+    for k in range(a.shape[1]):
+        pos = pos + (rot @ a[:, k, :3, None])[..., 0]
+        rot = rot @ euler_to_rotm(a[:, k, 3:6])
+        out.append(pos)
+    return torch.stack(out, 1).float()
+
+
+def latent_positions(pos: torch.Tensor, n_latent: int) -> torch.Tensor:
+    """Per-pixel-frame positions [B, Tp, 3] -> one per latent frame [B, n_latent, 3]: frame 0, then the last frame
+    of each group of 4 (`metrics.latent_states`); a frame past the end repeats the last one."""
+    idx = [min(i, pos.shape[1] - 1) for i in [0] + [TEMPORAL_STRIDE * k for k in range(1, n_latent)]]
+    return pos[:, idx]
+
+
 def fold_actions(chunks: np.ndarray) -> np.ndarray:
     """Chunked actions [K, 28] -> their sum over the clip as one action [7]: the total displacement."""
     return np.asarray(chunks, np.float64).reshape(-1, ACTION_DIM).sum(0)
@@ -120,6 +156,7 @@ class PlanHead(nn.Module):
     is still counts), and a two-layer MLP."""
 
     def __init__(self, c_in: int, grid: tuple[int, int], dim: int = 128, width: int = 64, action_dim: int = CHUNK):
+        """`action_dim` 0 leaves W out: the head for the distance term alone (loss C inside the DiT, straighten.py)."""
         super().__init__()
         self.grid = tuple(grid)
         self.embed = nn.Linear(c_in, width)
@@ -131,10 +168,11 @@ class PlanHead(nn.Module):
         )
         h, w = (math.ceil(math.ceil(v / 2) / 2) for v in self.grid)
         self.out = nn.Sequential(nn.Linear(width * h * w, 256), nn.GELU(), nn.Linear(256, dim))
-        self.V = nn.Parameter(torch.randn(dim, action_dim) / math.sqrt(dim))
+        self.V = nn.Parameter(torch.randn(dim, action_dim) / math.sqrt(dim)) if action_dim > 0 else None
 
     @property
     def W(self) -> torch.Tensor:
+        assert self.V is not None, "this head has no action matrix (action_dim 0)"
         return self.V / self.V.norm(dim=0, keepdim=True).clamp_min(1e-6)
 
     def forward(self, tokens: torch.Tensor) -> torch.Tensor:

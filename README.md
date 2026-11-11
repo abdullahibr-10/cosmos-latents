@@ -153,7 +153,8 @@ src/cosmos_latents/
   video.py                decoding, framing to the model resolution, pixel/latent frame bookkeeping
   metrics.py              turn angle, Spearman distance agreement
   curvature.py            the paper's per-token curvature loss on a latent, and the one-step estimate x0_hat
-  straighten.py           Bridge recipe plus the curvature loss on x0_hat (experiment ac_bridge_2b_straighten)
+  straighten.py           Bridge recipe plus a term on x0_hat or a block's tokens (curvature, or loss C's distance
+                          alignment through a head inside the net) and the kl term to a frozen teacher
   planhead.py             planning readout on frozen latents: head, action-consistency and distance losses, metrics
   planner.py              sampling planner (cross-entropy method) over action sequences, costs, planning metrics
   train.py                NVIDIA's training script with CPU binding, resumable data order, our experiments
@@ -165,7 +166,8 @@ scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoi
                           and bridge_train_check (baseline), straighten_angles (angles per checkpoint),
                           plan_head (the planning readout, trained and evaluated), plan_head_local (is it
                           linear in the actions within one clip), plan_test (the offline planning test),
-                          plan_diagnose (search or cost: why the planner stops short)
+                          plan_diagnose (search or cost: why the planner stops short), model_divergence (how far
+                          checkpoints are from the released model, in the kl term's units)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
 tests/                    unit tests (CPU, no checkpoints needed)
 results/                  figures and tables of the runs above, in the same folders as in $RESULTS_DIR
@@ -471,6 +473,46 @@ readout's distance to a goal flattens once the hand has passed it. `jobs/jupiter
 ```bash
 bash jobs/submit.sh jobs/jupiter_plandiag.sbatch "PLANS=velocity_released=$RESULTS_DIR/bridge/plantest_velocity/released velocity_baseline=$RESULTS_DIR/bridge/plantest_velocity/2b_bridge_256_jupiter_020000"   # -> $RESULTS_DIR/bridge/plantest_diagnose.md
 ```
+
+The diagnostic found the search short in 81% to 100% of the clips and the cost fooled in 0% to 12%, and the readout's
+distance does not flatten past the goal (slope after/before 0.99 and 1.01): the planner's optimiser, not the readout,
+is what falls short of the demonstration.
+
+### KL-regularised fine-tuning: the three losses held near the released model
+
+The same three terms as objectives, with the released action-conditioned model as a frozen reference that the
+trained copy is held near (`src/cosmos_latents/straighten.py`, the module docstring has the form): the student starts
+from the released weights (`START=released` of `jobs/jupiter_train.sbatch`, which loads the consolidated .pt before
+FSDP), the teacher is the same file (`model.config.straighten_teacher`), and `model.config.straighten_kl` = beta
+weights the squared difference between the two models' outputs, divided by the teacher's mean square, on the place
+the term reads: the velocity for loss A (`straighten_on=x0_hat`), the tokens leaving block 8 for B and for C
+(`straighten_on=hidden`). Loss C inside the net is `straighten_loss=distance`: a `PlanHead` on the block's tokens,
+`net.plan_head`, trained jointly, with the gripper positions integrated from the batch's own actions
+(`planhead.integrate_actions`, NVIDIA's gripper-frame convention; distances within a clip do not depend on the
+unknown start pose). The kl is 0 at step 1, which the log shows (`straighten_log_every`).
+
+beta comes from `scripts/model_divergence.py`: on the same noised training clips, the relative velocity and block-8
+differences of our checkpoints to the released model, with their main loss, and `main_ref / kl` per checkpoint, the
+beta at which the kl term equals the main loss at that distance. `jobs/jupiter_divergence.sbatch` runs it on one GPU:
+
+```bash
+bash jobs/submit.sh jobs/jupiter_divergence.sbatch "MODELS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_alpha02@20000 2b_bridge_256_straightB@20000 2b_bridge_256_alpha03@16000 2b_bridge_256_alpha03@20000 2b_bridge_256_alpha04@20000"   # -> $RESULTS_DIR/bridge/divergence.md
+```
+
+`jobs/kl_grid.sh` queues the grid, nothing else touched: a control run (the normal loss only), and A, B and C at
+alpha 0.01, 0.05, 0.09, 0.2, 0.3, 0.4 and 0.5 in the convex form, 8,000 steps from the released weights, each with
+its evaluation (steps 4,000 and 8,000, three seeds) and angles job, and the planning test of the final checkpoints
+with the velocity run's settings, four models per job:
+
+```bash
+bash jobs/kl_grid.sh BETA_OUT=<beta out> BETA_HID=<beta block> DRY=1   # the submissions, without submitting
+bash jobs/kl_grid.sh BETA_OUT=<beta out> BETA_HID=<beta block>
+```
+
+The runs are read in three steps: did the trust region keep the model following its actions (the planning test's
+progress and PSNR under the real actions, the quality scores against `kl_control`); did the term still move its
+quantity (patch angle, block-8 angle, the head's rho); did anything reach the planner (rho and goal falls of the
+generated clips, the planner's progress and length ratio against the released model's row).
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.

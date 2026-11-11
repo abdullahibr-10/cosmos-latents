@@ -24,6 +24,9 @@
 # model.config.straighten_block (src/cosmos_latents/straighten.py); its weight model.config.straighten_lambda (0.01 by
 # default), or model.config.straighten_alpha for the convex form (1 - alpha) main + alpha curv of the weight ablation,
 # and these keys are given through EXTRA; both dryruns go through cosmos_latents.train, which registers it.
+# START=released starts from NVIDIA's released action-conditioned weights instead of the recipe's start checkpoint
+# (fine-tuning; the EMA starts there too), or START=<file.pt> from any consolidated checkpoint; the job prints the
+# resolved file, and $START_PT holds it for EXTRA (the teacher of the kl term: model.config.straighten_teacher=$START_PT).
 # Every node starts one torchrun through srun with all its CPUs and its four GPUs (a task sees only one GPU unless
 # CUDA_VISIBLE_DEVICES lists them, JSC's GPU documentation); the nodes meet at the first node (c10d rendezvous). Each
 # node holds one FSDP shard group (model.config.fsdp_shard_size = 4 instead of the recipe's 8, which assumes 8-GPU
@@ -34,6 +37,7 @@
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightA EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_lambda=0.01"
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_straightB EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_on=hidden model.config.straighten_block=8 model.config.straighten_lambda=0.01"
 #   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_bridge_256_alpha02 EXPERIMENT=ac_bridge_2b_straighten ITERS=20000 EXTRA="model.config.straighten_alpha=0.2"
+#   bash jobs/submit.sh jobs/jupiter_train.sbatch NAME=2b_kl_A03 START=released ITERS=8000 EXPERIMENT=ac_bridge_2b_straighten EXTRA="model.config.straighten_alpha=0.3 model.config.straighten_kl=1.0 model.config.straighten_teacher=\$START_PT"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint
@@ -63,6 +67,20 @@ args=(experiment="$experiment" "~dataloader_train.dataloaders" job.name="$name"
   job.wandb_mode=offline trainer.max_iter="${ITERS:-16000}" checkpoint.save_iter="${SAVE:-2000}"
   trainer.grad_accum_iter="${ACCUM:-1}" model.config.fsdp_shard_size="$per_node")
 if [ -n "${BATCH:-}" ]; then args+=(dataloader_train.batch_size="$BATCH"); fi
+if [ -n "${START:-}" ]; then  # a consolidated .pt as the start checkpoint (cosmos_oss.scripts.train loads it before FSDP)
+  if [ "$START" = released ]; then
+    START_PT="$(python -c "import cosmos_predict2.config; from cosmos_predict2._src.imaginaire.utils.checkpoint_db import download_checkpoint; print(download_checkpoint('38c6c645-7d41-4560-8eeb-6f4ddc0e6574'))")"
+  else
+    START_PT="$(readlink -m "$START")"
+  fi
+  [ -f "$START_PT" ] && [[ "$START_PT" == *.pt ]] || { echo "START=$START: $START_PT is not a .pt file" >&2; exit 1; }
+  export START_PT
+  echo "start weights: $START_PT"
+  args+=(checkpoint.load_path="$START_PT")
+  EXTRA="${EXTRA:-}"
+  EXTRA="${EXTRA//'$START_PT'/$START_PT}"  # a literal $START_PT in EXTRA stands for the file
+  [ -z "${EXTRA:-}" ] || echo "overrides: $EXTRA"
+fi
 if [ -n "${SAMPLE_EVERY:-}" ]; then
   args+=(trainer.callbacks.every_n_sample_reg.every_n="$SAMPLE_EVERY"
     trainer.callbacks.every_n_sample_ema.every_n="$SAMPLE_EVERY")

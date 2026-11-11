@@ -74,3 +74,26 @@ def test_unknown_straighten_key_is_refused():
 
     with pytest.raises(ConfigCompositionException):
         compose(straighten.EXPERIMENT, "model.config.straighten_typo=1")
+
+
+def test_kl_and_distance_variants_compose():
+    from cosmos_latents import straighten
+
+    cfg = compose(
+        straighten.EXPERIMENT,
+        "model.config.straighten_on=hidden",
+        "model.config.straighten_loss=distance",
+        "model.config.straighten_alpha=0.3",
+        "model.config.straighten_kl=2.5",
+        "model.config.straighten_teacher=/tmp/teacher.pt",
+    )
+    assert cfg.model.config.straighten_loss == "distance"
+    assert cfg.model.config.straighten_kl == 2.5
+    assert cfg.model.config.straighten_teacher == "/tmp/teacher.pt"
+    assert straighten.kl_active(cfg.model.config) and straighten.kl_place(cfg.model.config) == "hidden"
+    assert tuple(cfg.model.config.straighten_head_grid) == (16, 20)
+    assert int(cfg.model.config.net.model_channels) == 2048  # what the head reads on the hidden state
+    teacher = ("model.config.straighten_teacher=/tmp/teacher.pt", "model.config.straighten_kl=1")
+    out = compose(straighten.EXPERIMENT, *teacher)
+    assert straighten.kl_place(out.model.config) == "output"
+    assert not straighten.kl_active(compose(straighten.EXPERIMENT).model.config)

@@ -18,11 +18,14 @@ from cosmos_latents.planhead import (
     clip_from_latent,
     clip_from_tokens,
     distance_alignment,
+    euler_to_rotm,
     evaluate_readout,
     fit_head,
     fit_linear,
     fold_actions,
     head_states,
+    integrate_actions,
+    latent_positions,
     local_rows,
     local_table,
     loco_linear,
@@ -128,6 +131,82 @@ def test_distance_alignment_and_action_consistency_on_exact_states():
     assert float(action_consistency(s2, actions, Wm, valid)) == pytest.approx(0.0, abs=1e-8)
     s2[1, 5] += 100  # an invalid frame does not count
     assert float(action_consistency(s2, actions, Wm, valid)) == pytest.approx(0.0, abs=1e-8)
+
+
+def _euler2rotm(e):
+    """NVIDIA's dataset_utils.euler2rotm: R = Rz(gamma) Ry(beta) Rx(alpha)."""
+    a, b, c = e
+    rx = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+    ry = np.array([[np.cos(b), 0, np.sin(b)], [0, 1, 0], [-np.sin(b), 0, np.cos(b)]])
+    rz = np.array([[np.cos(c), -np.sin(c), 0], [np.sin(c), np.cos(c), 0], [0, 0, 1]])
+    return rz @ ry @ rx
+
+
+def _rotm2euler(R):
+    """NVIDIA's dataset_utils.rotm2euler (the non-singular branch, angles in (-pi, pi])."""
+    sy = np.sqrt(R[0, 0] ** 2 + R[1, 0] ** 2)
+    assert sy >= 1e-6
+    return np.array([np.arctan2(R[2, 1], R[2, 2]), np.arctan2(-R[2, 0], sy), np.arctan2(R[1, 0], R[0, 0])])
+
+
+def _nvidia_actions(states, gripper, scale=20.0):
+    """NVIDIA's dataset_local._get_actions without accumulation: the translation and the rotation from one frame to
+    the next in the previous frame's gripper frame, then the gripper state of the later frame, scaled."""
+    out = np.zeros((len(states) - 1, 7))
+    for k in range(1, len(states)):
+        prev, curr = _euler2rotm(states[k - 1, 3:6]), _euler2rotm(states[k, 3:6])
+        out[k - 1, :3] = prev.T @ (states[k, :3] - states[k - 1, :3])
+        out[k - 1, 3:6] = _rotm2euler(prev.T @ curr)
+        out[k - 1, 6] = gripper[k]
+    out[:, :6] *= scale
+    return out
+
+
+def test_euler_to_rotm_matches_nvidia():
+    rng = np.random.default_rng(3)
+    for _ in range(5):
+        e = rng.uniform(-1.5, 1.5, size=3)
+        np.testing.assert_allclose(euler_to_rotm(torch.from_numpy(e)).numpy(), _euler2rotm(e), atol=1e-12)
+    batch = euler_to_rotm(torch.from_numpy(rng.uniform(-1, 1, size=(2, 4, 3))))
+    assert batch.shape == (2, 4, 3, 3)
+
+
+def test_integrated_actions_keep_the_recorded_distances():
+    """Positions integrated from NVIDIA's actions are the recorded positions up to one rotation and shift, so every
+    distance between two frames is the recorded one, with the arm rotating as it moves."""
+    rng = np.random.default_rng(4)
+    clips = []
+    for _ in range(3):
+        pos = np.cumsum(rng.normal(size=(13, 3)) * 0.02, axis=0)
+        rpy = np.cumsum(rng.normal(size=(13, 3)) * 0.1, axis=0) + rng.uniform(-1, 1, size=3)
+        clips.append(np.concatenate([pos, rpy], axis=1))
+    states = np.stack(clips)
+    actions = np.stack([_nvidia_actions(s, np.full(13, 0.5)) for s in states])
+    p = integrate_actions(torch.from_numpy(actions).float())
+    assert p.shape == (3, 13, 3) and p.dtype == torch.float32
+    for i in range(3):
+        d_true = np.linalg.norm(states[i, :, None, :3] - states[i, None, :, :3], axis=-1)
+        d_int = np.linalg.norm(p[i, :, None].numpy() - p[i, None, :].numpy(), axis=-1)
+        np.testing.assert_allclose(d_int, d_true, atol=1e-5)
+    # the start is the origin; a pure translation without rotation comes back unrotated
+    np.testing.assert_array_equal(p[:, 0].numpy(), 0)
+    flat = np.concatenate([np.cumsum(rng.normal(size=(5, 3)), axis=0), np.zeros((5, 3))], axis=1)
+    a = _nvidia_actions(flat, np.zeros(5))
+    q = integrate_actions(torch.from_numpy(a[None]).float())[0].numpy()
+    np.testing.assert_allclose(q, flat[:, :3] - flat[0, :3], atol=1e-5)
+    # latent frames 0, 4, 8, 12 of the 13 positions; a frame past the end repeats the last one
+    lp = latent_positions(p, 4)
+    assert lp.shape == (3, 4, 3)
+    np.testing.assert_array_equal(lp.numpy(), p[:, [0, 4, 8, 12]].numpy())
+    np.testing.assert_array_equal(latent_positions(p[:, :10], 4).numpy(), p[:, [0, 4, 8, 9]].numpy())
+
+
+def test_head_without_action_matrix():
+    head = PlanHead(64, (4, 5), dim=16, action_dim=0)
+    assert head.V is None and sum(p.numel() for p in head.parameters()) > 0
+    assert head(torch.randn(2, 3, 20, 64)).shape == (2, 3, 16)
+    with pytest.raises(AssertionError):
+        _ = head.W
 
 
 def test_head_shapes_and_unit_columns():
