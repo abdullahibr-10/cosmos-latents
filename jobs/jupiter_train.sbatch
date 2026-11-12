@@ -69,7 +69,8 @@ args=(experiment="$experiment" "~dataloader_train.dataloaders" job.name="$name"
 if [ -n "${BATCH:-}" ]; then args+=(dataloader_train.batch_size="$BATCH"); fi
 if [ -n "${START:-}" ]; then  # a consolidated .pt as the start checkpoint (cosmos_oss.scripts.train loads it before FSDP)
   if [ "$START" = released ]; then
-    START_PT="$(python -c "import cosmos_predict2.config; from cosmos_predict2._src.imaginaire.utils.checkpoint_db import download_checkpoint; print(download_checkpoint('38c6c645-7d41-4560-8eeb-6f4ddc0e6574'))")"
+    # the registry logs and the hf tool report before the path is printed, so only the last line is the path
+    START_PT="$(python -c "import cosmos_predict2.config; from cosmos_predict2._src.imaginaire.utils.checkpoint_db import download_checkpoint; print(download_checkpoint('38c6c645-7d41-4560-8eeb-6f4ddc0e6574'))" | tail -n 1)"
   else
     START_PT="$(readlink -m "$START")"
   fi

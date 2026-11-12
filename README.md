@@ -484,9 +484,10 @@ The same three terms as objectives, with the released action-conditioned model a
 trained copy is held near (`src/cosmos_latents/straighten.py`, the module docstring has the form): the student starts
 from the released weights (`START=released` of `jobs/jupiter_train.sbatch`, which loads the consolidated .pt before
 FSDP), the teacher is the same file (`model.config.straighten_teacher`), and `model.config.straighten_kl` = beta
-weights the squared difference between the two models' outputs, divided by the teacher's mean square, on the place
-the term reads: the velocity for loss A (`straighten_on=x0_hat`), the tokens leaving block 8 for B and for C
-(`straighten_on=hidden`). Loss C inside the net is `straighten_loss=distance`: a `PlanHead` on the block's tokens,
+weights the squared difference between the two models' outputs, divided by the teacher's mean square, on the velocity
+(`straighten_kl_on=output`) for all three losses, since the divergence table below showed that the distance of a
+hidden state says nothing about the model (loss B moved block 8 by 1151 units with the output 0.004 from the released
+model, the same as the baseline; the collapsed alpha 0.3 moved block 8 by 36). Loss C inside the net is `straighten_loss=distance`: a `PlanHead` on the block's tokens,
 `net.plan_head`, trained jointly, with the gripper positions integrated from the batch's own actions
 (`planhead.integrate_actions`, NVIDIA's gripper-frame convention; distances within a clip do not depend on the
 unknown start pose). The kl is 0 at step 1, which the log shows (`straighten_log_every`).
@@ -499,14 +500,20 @@ beta at which the kl term equals the main loss at that distance. `jobs/jupiter_d
 bash jobs/submit.sh jobs/jupiter_divergence.sbatch "MODELS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_alpha02@20000 2b_bridge_256_straightB@20000 2b_bridge_256_alpha03@16000 2b_bridge_256_alpha03@20000 2b_bridge_256_alpha04@20000"   # -> $RESULTS_DIR/bridge/divergence.md
 ```
 
+On 32 training clips at 4 noise levels, the output distance to the released model is 0.0037 for our baseline (two
+healthy models), 0.032 for alpha 0.2 at 20k (healthy, 36° per patch), 0.039 for alpha 0.3 at 16k (just before its
+collapse) and 0.054 and 0.072 for the collapsed alpha 0.3 and 0.4 at 20k; the main loss is 0.018 while the curvature
+loss is of order 1, so a beta that matches the data term (`main_ref / kl`, 0.5) holds nothing, and matching the
+straightening pull around the collapse distance gives beta about 10.
+
 `jobs/kl_grid.sh` queues the grid, nothing else touched: a control run (the normal loss only), and A, B and C at
 alpha 0.01, 0.05, 0.09, 0.2, 0.3, 0.4 and 0.5 in the convex form, 8,000 steps from the released weights, each with
 its evaluation (steps 4,000 and 8,000, three seeds) and angles job, and the planning test of the final checkpoints
 with the velocity run's settings, four models per job:
 
 ```bash
-bash jobs/kl_grid.sh BETA_OUT=<beta out> BETA_HID=<beta block> DRY=1   # the submissions, without submitting
-bash jobs/kl_grid.sh BETA_OUT=<beta out> BETA_HID=<beta block>
+bash jobs/kl_grid.sh BETA=10 DRY=1   # the submissions, without submitting
+bash jobs/kl_grid.sh BETA=10
 ```
 
 The runs are read in three steps: did the trust region keep the model following its actions (the planning test's
