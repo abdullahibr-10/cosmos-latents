@@ -15,12 +15,15 @@
 # round and ROUNDS rounds of the planner, PROPOSAL steps (every step drawn on its own) or velocity (one velocity per
 # segment, SEGMENTS of them, plus per-step noise), COST path, end or both (what the planner minimises), NUM_STEPS
 # sampling steps per generation; PLAN_DIR another folder
-# under $RESULTS_DIR/bridge than plantest, to keep settings apart. Clips already done are skipped, so a job that ran
-# out of time is resubmitted as it was. About 6 seconds per generation: 16 x 2 sequences are 4 minutes per clip, 64 x 3
-# about 20.
+# under $RESULTS_DIR/bridge than plantest, to keep settings apart; EXTRA further options of plan_test.py (--init demo
+# --init-std 0.3 --noise 0 starts the search at the demonstration, --polish rescores the winner without its per-step
+# noise). Clips already done are skipped, so a job that ran out of time is resubmitted as it was. About 6 to 7
+# seconds per generation: 16 x 2 sequences are 4 minutes per clip, 64 x 3 about 20, 64 x 5 about 35 (give
+# --time=12:00:00).
 #   bash jobs/submit.sh --reservation=develbooster --time=00:40:00 jobs/jupiter_plantest.sbatch N_CLIPS=1 SAMPLES=2 ROUNDS=1 NUM_STEPS=5 "PLANS=released 2b_bridge_256_jupiter@20000"
 #   bash jobs/submit.sh jobs/jupiter_plantest.sbatch "PLANS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@20000 2b_bridge_256_straightA01@20000"
 #   bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_velocity PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"
+#   bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_oracle PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "EXTRA=--init demo --init-std 0.3 --noise 0" "PLANS=released kl_control@8000"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint
@@ -107,7 +110,7 @@ on_gpu() {
 }
 
 # One model per GPU at a time, item i on GPU i mod $gpus.
-echo "${#items[@]} model(s), $n clips, $samples x $rounds $proposal sequences ($segments segment(s)), cost $cost, $steps steps, head $head, on $gpus GPUs, into $base, logs in $logs"
+echo "${#items[@]} model(s), $n clips, $samples x $rounds $proposal sequences ($segments segment(s)), cost $cost, $steps steps${EXTRA:+, $EXTRA}, head $head, on $gpus GPUs, into $base, logs in $logs"
 failed="$logs/failed"
 : >"$failed"
 pids=()

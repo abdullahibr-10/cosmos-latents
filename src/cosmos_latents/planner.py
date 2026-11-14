@@ -52,10 +52,11 @@ def score(imagine: Callable[[np.ndarray], np.ndarray], actions: np.ndarray, s_go
 class CEMResult:
     best: Scored
     rounds: list[list[Scored]]  # every candidate scored, round by round
+    polish: Scored | None = None  # the best sequence's velocities without their per-step noise, when scored
 
     @property
     def evaluations(self) -> int:
-        return sum(len(r) for r in self.rounds)
+        return sum(len(r) for r in self.rounds) + (self.polish is not None)
 
 
 def segment_of_step(steps: int, segments: int) -> np.ndarray:
@@ -69,6 +70,17 @@ def expand_velocity(params: np.ndarray, steps: int, noise: np.ndarray, gripper: 
     a = np.asarray(params, np.float64)[segment_of_step(steps, len(params))] + noise
     a[:, GRIPPER] = gripper
     return a
+
+
+def sequence_params(actions: np.ndarray, proposal: str, segments: int = 1) -> np.ndarray:
+    """The search parameters that stand for a given action sequence [steps, 7]: the sequence itself for "steps", its
+    mean velocity per segment [segments, 7] for "velocity" (the `init_mean` of `cem` that starts the search at a
+    demonstration)."""
+    a = np.asarray(actions, np.float64)
+    if proposal == "steps":
+        return a.copy()
+    seg = segment_of_step(len(a), segments)
+    return np.stack([a[seg == k].mean(0) for k in range(segments)])
 
 
 def cem(
@@ -86,20 +98,33 @@ def cem(
     proposal: str = "steps",
     segments: int = 1,
     noise: float = 0.3,
+    init_mean: np.ndarray | None = None,
+    init_std: float = 1.0,
+    polish: bool = False,
 ) -> CEMResult:
-    """Plan `steps` actions. Round 1 draws `samples` sequences from N(0, std) (std [7] per action dimension, the
-    gripper fixed), later rounds from the mean and the standard deviation of the elites of the round before (not
-    below `std_floor` times the initial std). With proposal "steps" the search runs over every step; with "velocity"
-    over `segments` velocities per sequence, each repeated over its steps with per-step noise of `noise` times std.
-    The sequence with the lowest `cost` over all rounds wins: "path" (mean distance of the imagined frames to the
-    goal, which also rewards getting there early), "end" (the last frame only) or "both" (their mean)."""
+    """Plan `steps` actions. Round 1 draws `samples` sequences from N(init_mean, init_std * std) (std [7] per action
+    dimension, the gripper fixed; by default the mean is 0 and init_std 1, the prior), later rounds from the mean and
+    the standard deviation of the elites of the round before (not below `std_floor` times the initial std). With
+    proposal "steps" the search runs over every step; with "velocity" over `segments` velocities per sequence, each
+    repeated over its steps with per-step noise of `noise` times std. `init_mean` has the search's shape ([steps, 7]
+    or [segments, 7]): a demonstration's own parameters there make the search start where the answer is known to be,
+    which tells what the cost makes of it; the start itself, without per-step noise, is then the first sequence
+    scored. The sequence with the lowest `cost` over all rounds wins: "path" (mean distance of the imagined frames to
+    the goal, which also rewards getting there early), "end" (the last frame only) or "both" (their mean). With
+    `polish`, velocity proposals score the winner's velocities once more without their per-step noise at the end and
+    keep that if it is better (one more evaluation; the noise is for the search, not for the answer)."""
     if proposal not in PROPOSALS:
         raise ValueError(f"proposal must be one of {PROPOSALS}, got {proposal!r}")
     rng = np.random.default_rng(seed)
     std = np.asarray(std, np.float64)
     rows = steps if proposal == "steps" else segments
-    mean = np.zeros((rows, len(std)))
-    sd = np.tile(std, (rows, 1))
+    if init_mean is None:
+        mean = np.zeros((rows, len(std)))
+    else:
+        mean = np.array(init_mean, np.float64)
+        if mean.shape != (rows, len(std)):
+            raise ValueError(f"init_mean must have shape {(rows, len(std))}, got {mean.shape}")
+    sd = init_std * np.tile(std, (rows, 1))
     floor = std_floor * np.tile(std, (rows, 1))
     n_elite = max(2, int(round(elite_share * samples)))
     key = {
@@ -108,15 +133,17 @@ def cem(
         "both": lambda c: 0.5 * (c.path_cost + c.end_cost),
     }[cost]
     history, best = [], None
-    for _ in range(rounds):
+    for r in range(rounds):
         scored = []
-        for _k in range(samples):
-            params = mean + sd * rng.normal(size=mean.shape)
+        for k in range(samples):
+            start = r == 0 and k == 0 and init_mean is not None  # the given start, scored as it is
+            params = mean.copy() if start else mean + sd * rng.normal(size=mean.shape)
             if proposal == "steps":
                 a = params.copy()
                 a[:, GRIPPER] = gripper
             else:
-                a = expand_velocity(params, steps, noise * std * rng.normal(size=(steps, len(std))), gripper)
+                jitter = 0.0 if start else noise * std * rng.normal(size=(steps, len(std)))
+                a = expand_velocity(params, steps, jitter, gripper)
             sc = score(imagine, a, s_goal)
             sc.params = params
             scored.append(sc)
@@ -127,7 +154,13 @@ def cem(
         elites = np.stack([c.params for c in ranked[:n_elite]]).astype(np.float64)
         mean = elites.mean(0)
         sd = np.maximum(elites.std(0), floor)
-    return CEMResult(best, history)
+    polished = None
+    if polish and proposal == "velocity" and noise > 0:
+        polished = score(imagine, expand_velocity(best.params, steps, 0.0, gripper), s_goal)
+        polished.params = best.params
+        if key(polished) < key(best):
+            best = polished
+    return CEMResult(best, history, polished)
 
 
 def action_std(actions: list[np.ndarray]) -> np.ndarray:

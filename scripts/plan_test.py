@@ -11,7 +11,11 @@ the training clips' actions, the gripper held at its start state), the top quart
 noise seed for every generation of a clip, so that candidates differ in their actions only. --proposal steps draws
 every step on its own; --proposal velocity draws one velocity per segment of the sequence plus small per-step noise,
 the shape of Bridge demonstrations. Scored next to it: the demonstration's own actions (what the planner should find)
-and zero actions (standing still).
+and zero actions (standing still). --init demo starts the search at the demonstration's own parameters (its mean
+velocity per segment, or its steps) with --init-std times the prior's spread: an oracle start, which says whether the
+cost keeps a planner at the demonstration or draws it away from it (towards overshooting, say), without the search
+having to find it first. --polish scores the winner's velocities once more without their per-step noise at the end
+(one generation) and keeps that if it is better: the noise is for the search, not for the answer.
 
 Per clip (<clip>.npz): the planned and the real actions, the three costs, the progress towards the goal in the
 readout (1 - distance of the imagined end frame to the goal / distance of the start frame), the total translation of
@@ -49,7 +53,17 @@ from cosmos_latents.cosmos import (
 from cosmos_latents.curvature import latent_tokens
 from cosmos_latents.data import is_current, list_bridge
 from cosmos_latents.planhead import PlanHead
-from cosmos_latents.planner import PROPOSALS, action_std, cem, psnr, score, summarize, table, translation_agreement
+from cosmos_latents.planner import (
+    PROPOSALS,
+    action_std,
+    cem,
+    psnr,
+    score,
+    sequence_params,
+    summarize,
+    table,
+    translation_agreement,
+)
 from cosmos_latents.video import read_video, to_model_video
 
 log = logging.getLogger("plan_test")
@@ -177,6 +191,19 @@ def main():
     )
     ap.add_argument("--segments", type=int, default=1, help="velocity proposals: segments per sequence")
     ap.add_argument("--noise", type=float, default=0.3, help="velocity proposals: per-step noise, times the std")
+    ap.add_argument(
+        "--init",
+        default="zero",
+        choices=["zero", "demo"],
+        help="where round 1 is centred: zero (the prior) or demo, the demonstration's own parameters (an oracle "
+        "start: what the cost makes of the demonstration)",
+    )
+    ap.add_argument("--init-std", type=float, default=1.0, help="spread of round 1, times the prior's")
+    ap.add_argument(
+        "--polish",
+        action="store_true",
+        help="velocity proposals: score the winner's velocities once more without per-step noise, keep the better",
+    )
     ap.add_argument("--num-steps", type=int, default=int(os.environ.get("NUM_STEPS", 35)))
     ap.add_argument("--guidance", type=float, default=ACTION_GUIDANCE)
     ap.add_argument("--resolution", default="256,320", help="H,W")
@@ -198,6 +225,9 @@ def main():
         proposal=args.proposal,
         segments=args.segments,
         noise=args.noise,
+        init=args.init,
+        init_std=args.init_std,
+        polish=args.polish,
         num_steps=args.num_steps,
         guidance=args.guidance,
         seed=args.seed,
@@ -249,6 +279,9 @@ def main():
                 proposal=args.proposal,
                 segments=args.segments,
                 noise=args.noise,
+                init_mean=sequence_params(actions_real, args.proposal, args.segments) if args.init == "demo" else None,
+                init_std=args.init_std,
+                polish=args.polish,
             )
             planned = result.best
             still = np.zeros_like(actions_real)

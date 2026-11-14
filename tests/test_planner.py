@@ -162,6 +162,52 @@ def test_velocity_proposals_find_a_constant_velocity_demonstration():
         cem(toy_world, goal, steps=12, std=std, gripper=0.2, proposal="jumps")
 
 
+def test_oracle_start_keeps_a_demonstration_the_cost_agrees_with():
+    """Started at the demonstration's own velocity with a small spread, the search stays there when the cost agrees
+    with the demonstration (the toy world's does): the start is scored as it is, so the best sequence costs no more
+    than the demonstration, points its way and has its length. The same small spread around zero does not get there.
+    Polishing removes the per-step noise from the winner when that helps, for one more evaluation."""
+    from cosmos_latents.planner import sequence_params
+
+    std = np.full(7, 0.3)
+    for seed in range(4):
+        rng = np.random.default_rng(10 + seed)
+        real = np.zeros((12, 7), np.float32)
+        real[:, :3] = rng.normal(size=3) * 0.2
+        real[:, GRIPPER] = 0.4
+        goal = toy_world(real)[-1]
+        demo = score(toy_world, real, goal)
+        both = 0.5 * (demo.path_cost + demo.end_cost)
+        kw = dict(steps=12, std=std, gripper=0.4, samples=32, rounds=3, seed=seed, cost="both", proposal="velocity")
+        start = sequence_params(real, "velocity", 1)
+        assert start.shape == (1, 7)
+        np.testing.assert_allclose(start[0, :3], real[0, :3], atol=1e-6)
+        oracle = cem(toy_world, goal, init_mean=start, init_std=0.3, **kw)
+        first = oracle.rounds[0][0]  # the start itself, without noise
+        np.testing.assert_allclose(first.actions[:, :3], real[:, :3], atol=1e-6)
+        assert 0.5 * (oracle.best.path_cost + oracle.best.end_cost) <= both * (1 + 1e-6)  # float32 actions
+        cos, ratio = translation_agreement(oracle.best.actions, real)
+        assert cos > 0.95 and 0.9 < ratio < 1.15
+        blind = cem(toy_world, goal, init_std=0.3, **kw)
+        assert blind.best.end_cost > oracle.best.end_cost
+        polished = cem(toy_world, goal, init_std=0.3, polish=True, **kw)
+        assert polished.evaluations == blind.evaluations + 1 and polished.polish is not None
+        assert 0.5 * (polished.best.path_cost + polished.best.end_cost) <= 0.5 * (
+            blind.best.path_cost + blind.best.end_cost
+        )
+        assert np.allclose(polished.polish.actions[:, :3], polished.polish.actions[:1, :3])  # one velocity, no noise
+    # the parameters of a sequence: its steps, or its mean velocity per segment
+    np.testing.assert_array_equal(sequence_params(real, "steps"), real.astype(np.float64))
+    ramp = np.zeros((12, 7))
+    ramp[:, 0] = np.arange(12)
+    np.testing.assert_allclose(sequence_params(ramp, "velocity", 3)[:, 0], [1.5, 5.5, 9.5])
+    with pytest.raises(ValueError):
+        cem(toy_world, goal, init_mean=np.zeros((2, 7)), **kw)  # one segment, so one row
+    # steps proposals and a noiseless search have nothing to polish
+    assert cem(toy_world, goal, polish=True, **{**kw, "proposal": "steps"}).polish is None
+    assert cem(toy_world, goal, polish=True, noise=0.0, **kw).polish is None
+
+
 def test_segment_expansion():
     from cosmos_latents.planner import expand_velocity, segment_of_step
 

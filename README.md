@@ -521,6 +521,41 @@ progress and PSNR under the real actions, the quality scores against `kl_control
 quantity (patch angle, block-8 angle, the head's rho); did anything reach the planner (rho and goal falls of the
 generated clips, the planner's progress and length ratio against the released model's row).
 
+Result of the 22 runs (8,000 steps each, `$RESULTS_DIR/bridge/baseline/kl_*`, `angles/table.md`,
+`plantest_velocity/table.md`). Nothing collapsed: every run scores PSNR 25.6 to 26.0 and FVD 87 to 97 (released
+26.32 and 81, `kl_control` 26.21 and 86), alpha 0.5 included, where alpha 0.3 and 0.4 without the trust region had
+fallen to 20.6 and 19.3 dB; the distance to the teacher ended at 0.0026 to 0.011 for loss A (rising with alpha) and
+0.0022 to 0.0028 for B and C, a fifth of the collapse distance. The trust region costs 0.5 dB at every alpha and
+with every loss, also at alpha 0.01 where the term is 1% of the loss, so the cost is the kl term's (its gradient is
+4 to 9 times the main loss's, the `kl/main` column of the log). Loss A straightens the generated paths to 95.1° at
+alpha 0.5 (released 106.9°, token angle 108.7° to 79.0°, curvature 1.30 to 0.82), compressed from alpha 0.2 on
+(100.9, 98.9, 96.5, 95.1°); that is the geometry of alpha 0.05 without the trust region (94.7°, 26.13 dB), 0.25 dB
+lower. Straightness and quality are one knob: every degree is paid for, with or without the kl term. Loss B takes the
+block-8 token angle to 3° and leaves the output where the control's is (106.6 to 107.0°). Loss C is satisfied from
+the start (`dist` 0.001 to 0.014, a Pearson correlation of 0.99, also at alpha 0.01): the network is conditioned on
+the actions, the positions the term aligns to are integrated from those actions, and the head reads them from tokens
+that did not have to change, so the term constrains nothing about the video latent; output unchanged. The planning
+table does not move: `planned beats real` 31% to 62% over all 24 rows, with the seven B runs, whose output equals
+the control's, alone spanning 44% to 62% (16 clips, one clip is 6 points), no trend with alpha, progress planned
+0.65 to 0.68 and length ratio 1.3 to 2.0 for every model, the released one included.
+
+Planner check (no training): the planning test falls short of the demonstration with every model, so before it can
+judge a latent space it has to be able to find what the demonstration finds. `--init demo` starts the search at the
+demonstration's own parameters (its mean velocity per segment) with `--init-std` times the prior's spread, the start
+itself scored first: with `--noise 0` the best sequence then costs at most what the demonstration's constant-velocity
+version costs, and the run shows what the cost makes of the demonstration without the search having to find it. A
+planner that stays there (length ratio near 1, progress near the demonstration's) has a cost that agrees with the
+demonstration, and the shortfall is the search; one that leaves it for a lower cost with a longer path has a cost that
+rewards overshooting. `--polish` scores the winner's velocities once more without their per-step noise (one
+generation) and keeps that if it is better. Three jobs on the released model, the baseline, the control and the
+straightest healthy run, each four models on one node:
+
+```bash
+bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_oracle PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "EXTRA=--init demo --init-std 0.3 --noise 0" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"   # what the cost makes of the demonstration
+bash jobs/submit.sh --time=12:00:00 jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_rounds5 PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=5 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"   # the same family, 5 rounds instead of 3
+bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_seg3 PROPOSAL=velocity COST=both SEGMENTS=3 SAMPLES=64 ROUNDS=3 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"   # three velocities per sequence, the same budget
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 
