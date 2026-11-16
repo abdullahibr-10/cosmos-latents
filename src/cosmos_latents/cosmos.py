@@ -6,6 +6,7 @@ Latents are returned exactly as the model holds them (normalised by the VAE's pe
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 
 import numpy as np
@@ -134,6 +135,149 @@ def generate(
         return pipe.model.generate_samples_from_batch(
             batch, n_sample=1, guidance=guidance, seed=seed, is_negative_prompt=True, num_steps=num_steps
         )
+
+
+def make_batch(pipe, video: torch.Tensor, n_actions: int = 12, action_dim: int = 7, negative_prompt: str | None = None):
+    """The model's input batch for one start video [1, 3, T, H, W] (the format of `action_video`), built once per
+    clip with the text embeddings of the empty prompt; the actions in it are placeholders that `imagine_batch`
+    replaces. The text encoder is released afterwards."""
+    if negative_prompt is None:
+        from cosmos_predict2.config import DEFAULT_NEGATIVE_PROMPT
+
+        negative_prompt = DEFAULT_NEGATIVE_PROMPT
+    batch = pipe._get_data_batch_input(
+        video=video,
+        prompt="",
+        action=torch.zeros(n_actions, action_dim),
+        num_conditional_frames=1,
+        negative_prompt=negative_prompt,
+        use_neg_prompt=True,
+    )
+    release_text_encoder(pipe.model)
+    return batch
+
+
+def repeat_batch(batch: dict, actions: torch.Tensor) -> dict:
+    """The batch of `make_batch` with one row per action sequence of `actions` [B, T, 7]: every tensor with a leading
+    1 is repeated B times, every one-item list too, the rest is shared; the actions replace the placeholders."""
+    n = actions.shape[0]
+    out = {}
+    for k, v in batch.items():
+        if torch.is_tensor(v) and v.dim() > 0 and v.shape[0] == 1:
+            out[k] = v.repeat(n, *([1] * (v.dim() - 1)))
+        elif isinstance(v, list) and len(v) == 1:
+            out[k] = v * n
+        else:
+            out[k] = v
+    out["action"] = actions.to(batch["action"].device, batch["action"].dtype)
+    return out
+
+
+@contextlib.contextmanager
+def shared_encode(model):
+    """While active, `model.encode` encodes the first row of its input only and repeats the latent: the rows of a
+    repeated batch are the same video, so one encoding serves all of them."""
+    original = model.encode
+    own = model.__dict__.get("encode")  # an instance attribute, if the model had one (its class defines encode)
+
+    def once(x: torch.Tensor) -> torch.Tensor:
+        z = original(x[:1])
+        return z.expand(x.shape[0], *z.shape[1:])
+
+    model.__dict__["encode"] = once
+    try:
+        yield
+    finally:
+        if own is None:
+            del model.__dict__["encode"]
+        else:
+            model.__dict__["encode"] = own
+
+
+def inference_conditions(model, data_batch: dict):
+    """The conditional and unconditional conditions of a batch for sampling, built as NVIDIA's
+    `get_velocity_fn_from_batch` builds them (the conditioner, the start frames encoded as `gt_frames`, the
+    inference edit), with the start frame encoded once for all rows."""
+    from cosmos_predict2._src.predict2.conditioner import DataType
+
+    num_conditional_frames = data_batch.get("num_conditional_frames", 1)
+    if "neg_t5_text_embeddings" in data_batch:
+        condition, uncondition = model.conditioner.get_condition_with_negative_prompt(data_batch)
+    else:
+        condition, uncondition = model.conditioner.get_condition_uncondition(data_batch)
+    kind = DataType.IMAGE if model.is_image_batch(data_batch) else DataType.VIDEO
+    condition, uncondition = condition.edit_data_type(kind), uncondition.edit_data_type(kind)
+    with shared_encode(model):
+        _, x0, _ = model.get_data_and_condition(data_batch)
+    kw = dict(
+        random_min_num_conditional_frames=model.config.min_num_conditional_frames,
+        random_max_num_conditional_frames=model.config.max_num_conditional_frames,
+        num_conditional_frames=num_conditional_frames,
+        conditional_frames_probs=model.config.conditional_frames_probs,
+    )
+    condition = condition.set_video_condition(gt_frames=x0, **kw)
+    uncondition = uncondition.set_video_condition(gt_frames=x0, **kw)
+    condition = condition.edit_for_inference(is_cfg_conditional=True, num_conditional_frames=num_conditional_frames)
+    uncondition = uncondition.edit_for_inference(
+        is_cfg_conditional=False, num_conditional_frames=num_conditional_frames
+    )
+    _, condition, _, _ = model.broadcast_split_for_model_parallelsim(x0, condition, None, None)
+    _, uncondition, _, _ = model.broadcast_split_for_model_parallelsim(x0, uncondition, None, None)
+    return condition, uncondition
+
+
+@torch.no_grad()
+def imagine_batch(
+    pipe,
+    batch: dict,
+    actions: np.ndarray,
+    guidance: float = ACTION_GUIDANCE,
+    seed: int = 0,
+    num_steps: int = 35,
+    shift: float = 5.0,
+) -> torch.Tensor:
+    """The latents [B, 16, Tl, h, w] (float32, GPU) the model imagines from the start frame of `batch` (`make_batch`)
+    under B action sequences `actions` [B, T, 7], in one sampling run: NVIDIA's sampler step for step (the same
+    scheduler, timesteps and shift as `generate_samples_from_batch`), with the same noise for every sequence (the one
+    their seed draws for a single sample, so sequences differ in their actions only), the start frame encoded once,
+    and at guidance 0 the conditional pass only (their sampler also runs the unconditional pass and multiplies it by
+    the guidance, 0). A batch of 1 reproduces `generate`."""
+    from cosmos_predict2._src.imaginaire.utils import misc
+
+    model = pipe.model
+    actions_t = torch.as_tensor(np.asarray(actions, np.float32))
+    assert actions_t.dim() == 3, f"actions must be [B, T, 7], got {tuple(actions_t.shape)}"
+    data_batch = repeat_batch(batch, actions_t)
+    n = actions_t.shape[0]
+    model._normalize_video_databatch_inplace(data_batch)
+    model._augment_image_dim_inplace(data_batch)
+    input_key = model.input_image_key if model.is_image_batch(data_batch) else model.input_data_key
+    t_pix, h_pix, w_pix = data_batch[input_key].shape[-3:]
+    state_shape = (
+        model.config.state_ch,
+        model.tokenizer.get_latent_num_frames(t_pix),
+        h_pix // model.tokenizer.spatial_compression_factor,
+        w_pix // model.tokenizer.spatial_compression_factor,
+    )
+    device = model.tensor_kwargs["device"]
+    noise = misc.arch_invariant_rand((1, *state_shape), torch.float32, device, seed)
+    noise = noise.expand(n, *state_shape).contiguous()
+    seed_g = torch.Generator(device=device)
+    seed_g.manual_seed(seed)
+    model.sample_scheduler.set_timesteps(
+        num_steps, device=device, shift=shift, use_kerras_sigma=model.config.use_kerras_sigma_at_inference
+    )
+    condition, uncondition = inference_conditions(model, data_batch)
+    latents = noise
+    for t in model.sample_scheduler.timesteps:
+        timestep = torch.stack([t]).unsqueeze(0)
+        velocity = model.denoise(noise, latents, timestep, condition)
+        if guidance != 0:
+            velocity = velocity + guidance * (velocity - model.denoise(noise, latents, timestep, uncondition))
+        latents = model.sample_scheduler.step(
+            velocity.unsqueeze(0), t, latents.unsqueeze(0), return_dict=False, generator=seed_g
+        )[0].squeeze(0)
+    return latents.float()
 
 
 def generate_action_chain(

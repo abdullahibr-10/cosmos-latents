@@ -216,3 +216,34 @@ def test_segment_expansion():
     params = np.array([[1.0] * 7, [2.0] * 7])
     a = expand_velocity(params, 12, np.zeros((12, 7)), gripper=0.5)
     assert a.shape == (12, 7) and a[0, 0] == 1.0 and a[11, 0] == 2.0 and np.all(a[:, GRIPPER] == 0.5)
+
+
+def test_batched_imagination_plans_the_same():
+    """A world model that takes a list of sequences gives the same search as one that takes them one by one, and
+    is asked once per round."""
+    from cosmos_latents.planner import score_many
+
+    calls = []
+
+    def toy_many(sequences):
+        calls.append(len(sequences))
+        return [toy_world(a) for a in sequences]
+
+    rng = np.random.default_rng(2)
+    real = np.zeros((12, 7), np.float32)
+    real[:, :3] = rng.normal(size=3) * 0.2
+    real[:, GRIPPER] = 0.1
+    goal = toy_world(real)[-1]
+    kw = dict(
+        steps=12, std=np.full(7, 0.3), gripper=0.1, samples=20, rounds=3, seed=5, cost="both", proposal="velocity"
+    )
+    one = cem(toy_world, goal, polish=True, **kw)
+    many = cem(toy_world, goal, polish=True, imagine_many=toy_many, **kw)
+    assert calls == [20, 20, 20]  # the polish goes through `imagine`
+    assert many.evaluations == one.evaluations == 61
+    np.testing.assert_array_equal(many.best.actions, one.best.actions)
+    assert [c.path_cost for r in many.rounds for c in r] == [c.path_cost for r in one.rounds for c in r]
+    scored = score_many(toy_many, [real, np.zeros((12, 7))], goal)
+    assert scored[0].end_cost == pytest.approx(0.0) and scored[1].end_cost > 0
+    with pytest.raises(AssertionError):
+        score_many(lambda seqs: [toy_world(seqs[0])], [real, real], goal)

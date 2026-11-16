@@ -166,6 +166,7 @@ scripts/                  exp1_encoder, exp_denoiser (Exp 2/3, also our checkpoi
                           and bridge_train_check (baseline), straighten_angles (angles per checkpoint),
                           plan_head (the planning readout, trained and evaluated), plan_head_local (is it
                           linear in the actions within one clip), plan_test (the offline planning test),
+                          plan_batch_check (the batched imagination against NVIDIA's sampler, speed, fewer steps),
                           plan_diagnose (search or cost: why the planner stops short), model_divergence (how far
                           checkpoints are from the released model, in the kl term's units)
 notebooks/pipeline.ipynb  the full pipeline on six videos, for presentation
@@ -555,6 +556,34 @@ bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_oracle PROPOS
 bash jobs/submit.sh --time=12:00:00 jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_rounds5 PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=5 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"   # the same family, 5 rounds instead of 3
 bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_seg3 PROPOSAL=velocity COST=both SEGMENTS=3 SAMPLES=64 ROUNDS=3 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"   # three velocities per sequence, the same budget
 ```
+
+What the three gave (16 clips, the four models within noise of each other in every one). Started at the
+demonstration, the planner left it: plans 1.20 to 1.27 times the demonstration's length, path cost 0.21 against its
+0.23, progress 0.74 to 0.76 against 0.80 to 0.83, PSNR 21 against 24; the cost prefers a plan that passes the goal
+early to one that ends on it. Five rounds raised progress to 0.70 to 0.72 (from 0.65 to 0.68) and the overshoot to
+1.5 to 1.9 (from 1.3 to 1.6): a stronger search exploits the path half of the cost harder. Three velocities per
+sequence at the same budget: 0.65 to 0.70, no better. So the path half of the cost is what misleads, and the budget
+was never what the papers plan with.
+
+Planner under DINO-WM's conditions. DINO-WM (arXiv 2411.04983) plans with the cross-entropy method on the squared
+distance between the final predicted latent and the goal latent, nothing along the path, with 100 samples x 10
+iterations in its timing experiment (1,000 rollouts per plan, 53 s with a predictor that takes 0.014 s per batch of
+32), open-loop plans evaluated next to replanning ones. A Cosmos rollout took 6 seconds, so the planner here ran at
+192 rollouts, a fifth of that, with a cost that half rewards speed. `cosmos.imagine_batch` makes the rollouts cheap
+enough: B action sequences in one sampling run (NVIDIA's scheduler, timesteps and seed, step for step; the same noise
+for every sequence; the start frame encoded once; at guidance 0 the conditional pass only, where NVIDIA's sampler
+also runs the unconditional pass and multiplies it by 0), `--batch B` of `plan_test.py`, and `--num-steps 10`
+instead of 35. `scripts/plan_batch_check.py` (`jobs/jupiter_batchcheck.sbatch`, minutes on the develbooster
+reservation) checks it before anything runs on it: the latents of the two samplers on one clip, the seconds per
+sequence at every batch size and step count, and the PSNR under the real actions at 10 steps:
+
+```bash
+bash jobs/submit.sh --reservation=develbooster jobs/jupiter_batchcheck.sbatch   # -> $RESULTS_DIR/bridge/plan_batch_check.md
+bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_end1000 PROPOSAL=velocity COST=end SAMPLES=100 ROUNDS=10 BATCH=16 NUM_STEPS=10 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"   # DINO-WM's objective and budget
+```
+
+The pass is the released model's row: progress near the demonstration's 0.8 and length ratio near 1. The other
+three rows are then the model comparison under a planner that plans.
 
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.

@@ -15,7 +15,10 @@ and zero actions (standing still). --init demo starts the search at the demonstr
 velocity per segment, or its steps) with --init-std times the prior's spread: an oracle start, which says whether the
 cost keeps a planner at the demonstration or draws it away from it (towards overshooting, say), without the search
 having to find it first. --polish scores the winner's velocities once more without their per-step noise at the end
-(one generation) and keeps that if it is better: the noise is for the search, not for the answer.
+(one generation) and keeps that if it is better: the noise is for the search, not for the answer. --batch B imagines
+B sequences in one sampling run (cosmos.imagine_batch: the same noise and timesteps, the start frame encoded once, no
+unconditional pass at guidance 0), which is where the time goes; --num-steps sets the sampling steps of every
+generation. Neither changes what is planned, only how fast; a clip counts as done whatever they were.
 
 Per clip (<clip>.npz): the planned and the real actions, the three costs, the progress towards the goal in the
 readout (1 - distance of the imagined end frame to the goal / distance of the start frame), the total translation of
@@ -47,7 +50,9 @@ from cosmos_latents.cosmos import (
     decode,
     encode,
     generate,
+    imagine_batch,
     load_pipeline,
+    make_batch,
     pixel_frames,
 )
 from cosmos_latents.curvature import latent_tokens
@@ -99,13 +104,43 @@ def load_head(folder: str, device) -> tuple[PlanHead, dict]:
 @torch.no_grad()
 def readout(head: PlanHead, z: torch.Tensor) -> np.ndarray:
     """Latent [16, T, h, w] (any device) -> s [T, dim] (float64, CPU), through the head's 2 x 2 patch tokens."""
-    tokens = latent_tokens(z.float()[None].to(next(head.parameters()).device), "patch", 2)
-    return head(tokens)[0].double().cpu().numpy()
+    return readout_many(head, z[None])[0]
+
+
+@torch.no_grad()
+def readout_many(head: PlanHead, z: torch.Tensor) -> np.ndarray:
+    """Latents [B, 16, T, h, w] -> s [B, T, dim] (float64, CPU)."""
+    tokens = latent_tokens(z.float().to(next(head.parameters()).device), "patch", 2)
+    return head(tokens).double().cpu().numpy()
 
 
 def imaginers(pipe, head: PlanHead, video: torch.Tensor, args):
-    """(imagine_latent, imagine) for one start frame: the latent the model generates under an action sequence
-    [12, 7], and its readout [4, dim]. Every generation uses the same noise seed."""
+    """(imagine_latent, imagine, imagine_many) for one start frame: the latent the model generates under an action
+    sequence [12, 7], its readout [4, dim], and the readouts of a list of sequences. Every generation uses the same
+    noise seed. With --batch 0 every sequence goes through NVIDIA's sampler on its own (`cosmos.generate`) and
+    imagine_many is None; with --batch B the sequences go through `cosmos.imagine_batch`, B at a time."""
+    if args.batch > 0:
+        batch = make_batch(pipe, video)
+
+        def latents_of(sequences: list[np.ndarray]) -> list[torch.Tensor]:
+            out = []
+            for i in range(0, len(sequences), args.batch):
+                chunk = np.stack([np.asarray(a, np.float32) for a in sequences[i : i + args.batch]])
+                z = imagine_batch(pipe, batch, chunk, guidance=args.guidance, seed=args.seed, num_steps=args.num_steps)
+                out.extend(z[j] for j in range(len(z)))
+            return out
+
+        def imagine_latent(actions: np.ndarray) -> torch.Tensor:
+            return latents_of([actions])[0]
+
+        def imagine_many(sequences: list[np.ndarray]) -> list[np.ndarray]:
+            zs = latents_of(sequences)
+            return list(readout_many(head, torch.stack(zs)))
+
+        def imagine(actions: np.ndarray) -> np.ndarray:
+            return imagine_many([actions])[0]
+
+        return imagine_latent, imagine, imagine_many
 
     def imagine_latent(actions: np.ndarray) -> torch.Tensor:
         z = generate(
@@ -122,7 +157,7 @@ def imaginers(pipe, head: PlanHead, video: torch.Tensor, args):
     def imagine(actions: np.ndarray) -> np.ndarray:
         return readout(head, imagine_latent(actions))
 
-    return imagine_latent, imagine
+    return imagine_latent, imagine, None
 
 
 def prior_std(folder: str, limit: int = 300) -> np.ndarray:
@@ -205,6 +240,13 @@ def main():
         help="velocity proposals: score the winner's velocities once more without per-step noise, keep the better",
     )
     ap.add_argument("--num-steps", type=int, default=int(os.environ.get("NUM_STEPS", 35)))
+    ap.add_argument(
+        "--batch",
+        type=int,
+        default=0,
+        help="sequences imagined together in one sampling run (cosmos.imagine_batch); 0: one at a time through "
+        "NVIDIA's sampler. The results are the same up to arithmetic; the batch only sets the speed",
+    )
     ap.add_argument("--guidance", type=float, default=ACTION_GUIDANCE)
     ap.add_argument("--resolution", default="256,320", help="H,W")
     args = ap.parse_args()
@@ -265,7 +307,7 @@ def main():
             s_goal, d_start = s_real[-1], float(np.linalg.norm(s_real[0] - s_real[-1]))
             actions_real = bridge_actions(meta["state"], meta["continuous_gripper_state"])[: n_pix - 1]
             gripper = float(actions_real[0, 6])
-            imagine_latent, imagine = imaginers(pipe, head, action_video(real[0, :, 0], n_pix), args)
+            imagine_latent, imagine, imagine_many = imaginers(pipe, head, action_video(real[0, :, 0], n_pix), args)
             result = cem(
                 imagine,
                 s_goal,
@@ -282,6 +324,7 @@ def main():
                 init_mean=sequence_params(actions_real, args.proposal, args.segments) if args.init == "demo" else None,
                 init_std=args.init_std,
                 polish=args.polish,
+                imagine_many=imagine_many,
             )
             planned = result.best
             still = np.zeros_like(actions_real)
@@ -302,6 +345,7 @@ def main():
             record["translation_cosine"], record["length_ratio"] = translation_agreement(planned.actions, actions_real)
             np.savez_compressed(
                 output_for(ann),
+                batch=np.array(args.batch),
                 actions_planned=planned.actions,
                 actions_real=actions_real.astype(np.float32),
                 s_real=s_real,

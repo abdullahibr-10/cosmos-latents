@@ -48,6 +48,20 @@ def score(imagine: Callable[[np.ndarray], np.ndarray], actions: np.ndarray, s_go
     return Scored(np.asarray(actions, np.float32), path, end, s)
 
 
+def score_many(
+    imagine_many: Callable[[list[np.ndarray]], list[np.ndarray]], actions: list[np.ndarray], s_goal: np.ndarray
+) -> list[Scored]:
+    """`imagine_many(sequences)` returns one readout per sequence; the world model imagines them together."""
+    readouts = imagine_many(actions)
+    assert len(readouts) == len(actions), f"{len(readouts)} readouts for {len(actions)} sequences"
+    out = []
+    for a, s in zip(actions, readouts):
+        s = np.asarray(s, np.float64)
+        path, end = costs(s, s_goal)
+        out.append(Scored(np.asarray(a, np.float32), path, end, s))
+    return out
+
+
 @dataclasses.dataclass
 class CEMResult:
     best: Scored
@@ -101,6 +115,7 @@ def cem(
     init_mean: np.ndarray | None = None,
     init_std: float = 1.0,
     polish: bool = False,
+    imagine_many: Callable[[list[np.ndarray]], list[np.ndarray]] | None = None,
 ) -> CEMResult:
     """Plan `steps` actions. Round 1 draws `samples` sequences from N(init_mean, init_std * std) (std [7] per action
     dimension, the gripper fixed; by default the mean is 0 and init_std 1, the prior), later rounds from the mean and
@@ -112,7 +127,9 @@ def cem(
     scored. The sequence with the lowest `cost` over all rounds wins: "path" (mean distance of the imagined frames to
     the goal, which also rewards getting there early), "end" (the last frame only) or "both" (their mean). With
     `polish`, velocity proposals score the winner's velocities once more without their per-step noise at the end and
-    keep that if it is better (one more evaluation; the noise is for the search, not for the answer)."""
+    keep that if it is better (one more evaluation; the noise is for the search, not for the answer). With
+    `imagine_many`, a round's sequences are imagined together (one call with the list of them), which is how a world
+    model that can take a batch is kept busy; `imagine` then serves the single sequences only."""
     if proposal not in PROPOSALS:
         raise ValueError(f"proposal must be one of {PROPOSALS}, got {proposal!r}")
     rng = np.random.default_rng(seed)
@@ -134,7 +151,7 @@ def cem(
     }[cost]
     history, best = [], None
     for r in range(rounds):
-        scored = []
+        drawn, sequences = [], []
         for k in range(samples):
             start = r == 0 and k == 0 and init_mean is not None  # the given start, scored as it is
             params = mean.copy() if start else mean + sd * rng.normal(size=mean.shape)
@@ -144,9 +161,14 @@ def cem(
             else:
                 jitter = 0.0 if start else noise * std * rng.normal(size=(steps, len(std)))
                 a = expand_velocity(params, steps, jitter, gripper)
-            sc = score(imagine, a, s_goal)
+            drawn.append(params)
+            sequences.append(a)
+        if imagine_many is None:
+            scored = [score(imagine, a, s_goal) for a in sequences]
+        else:
+            scored = score_many(imagine_many, sequences, s_goal)
+        for sc, params in zip(scored, drawn):
             sc.params = params
-            scored.append(sc)
         history.append(scored)
         ranked = sorted(scored, key=key)
         if best is None or key(ranked[0]) < key(best):

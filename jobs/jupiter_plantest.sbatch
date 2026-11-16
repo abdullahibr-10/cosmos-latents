@@ -17,13 +17,16 @@
 # sampling steps per generation; PLAN_DIR another folder
 # under $RESULTS_DIR/bridge than plantest, to keep settings apart; EXTRA further options of plan_test.py (--init demo
 # --init-std 0.3 --noise 0 starts the search at the demonstration, --polish rescores the winner without its per-step
-# noise). Clips already done are skipped, so a job that ran out of time is resubmitted as it was. About 6 to 7
-# seconds per generation: 16 x 2 sequences are 4 minutes per clip, 64 x 3 about 20, 64 x 5 about 35 (give
-# --time=12:00:00).
+# noise). BATCH sequences are imagined together in one sampling run (cosmos.imagine_batch; 0, the default, is
+# NVIDIA's sampler one sequence at a time), NUM_STEPS the sampling steps of every generation; neither changes what
+# is planned, only the time (jobs/jupiter_batchcheck.sbatch measures both). Clips already done are skipped, so a job
+# that ran out of time is resubmitted as it was. One at a time, about 6 to 7 seconds per generation: 16 x 2
+# sequences are 4 minutes per clip, 64 x 3 about 20, 64 x 5 about 35 (give --time=12:00:00).
 #   bash jobs/submit.sh --reservation=develbooster --time=00:40:00 jobs/jupiter_plantest.sbatch N_CLIPS=1 SAMPLES=2 ROUNDS=1 NUM_STEPS=5 "PLANS=released 2b_bridge_256_jupiter@20000"
 #   bash jobs/submit.sh jobs/jupiter_plantest.sbatch "PLANS=released 2b_bridge_256_jupiter@20000 2b_bridge_256_straightA@20000 2b_bridge_256_straightA01@20000"
 #   bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_velocity PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "PLANS=released 2b_bridge_256_jupiter@20000"
 #   bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_oracle PROPOSAL=velocity COST=both SAMPLES=64 ROUNDS=3 "EXTRA=--init demo --init-std 0.3 --noise 0" "PLANS=released kl_control@8000"
+#   bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_end1000 PROPOSAL=velocity COST=end SAMPLES=100 ROUNDS=10 BATCH=16 NUM_STEPS=10 "EXTRA=--polish" "PLANS=released"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
 export CL_SYSTEM=jupiter  # also where the node names give no hint
@@ -45,6 +48,7 @@ rounds="${ROUNDS:-2}"
 proposal="${PROPOSAL:-steps}"
 segments="${SEGMENTS:-1}"
 cost="${COST:-path}"
+batch="${BATCH:-0}"
 gpus="${SLURM_GPUS_ON_NODE:-$(nvidia-smi -L | wc -l)}"
 logs="$LOG_DIR/$SLURM_JOB_NAME-$SLURM_JOB_ID"
 mkdir -p "$logs" "$base"
@@ -110,7 +114,7 @@ on_gpu() {
 }
 
 # One model per GPU at a time, item i on GPU i mod $gpus.
-echo "${#items[@]} model(s), $n clips, $samples x $rounds $proposal sequences ($segments segment(s)), cost $cost, $steps steps${EXTRA:+, $EXTRA}, head $head, on $gpus GPUs, into $base, logs in $logs"
+echo "${#items[@]} model(s), $n clips, $samples x $rounds $proposal sequences ($segments segment(s)), cost $cost, $steps steps, batch $batch${EXTRA:+, $EXTRA}, head $head, on $gpus GPUs, into $base, logs in $logs"
 failed="$logs/failed"
 : >"$failed"
 pids=()
@@ -123,7 +127,7 @@ for ((g = 0; g < gpus && g < ${#items[@]}; g++)); do
       echo "$(date +%T) GPU $g: $run (${weights[1]:-released}) into $base/$run"
       if on_gpu "$g" python "$PROJECT_DIR/scripts/plan_test.py" --head "$head" "${weights[@]}" --out "$base/$run" \
         --n "$n" --samples "$samples" --rounds "$rounds" --proposal "$proposal" --segments "$segments" --cost "$cost" \
-        --num-steps "$steps" ${EXTRA:-} >"$log" 2>&1; then
+        --num-steps "$steps" --batch "$batch" ${EXTRA:-} >"$log" 2>&1; then
         echo "$(date +%T) GPU $g: $run done"
       else
         echo "$(date +%T) GPU $g: $run FAILED, end of $log:"
