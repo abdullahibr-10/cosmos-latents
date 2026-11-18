@@ -39,6 +39,8 @@ from cosmos_latents.planhead import (
     fit_linear,
     gripper_delta,
     head_states,
+    pose_scale,
+    pose_targets,
     table,
     world_actions,
 )
@@ -61,7 +63,13 @@ def cut(clip: Clip, start: int) -> Clip:
     if start <= 0:
         return clip
     return dataclasses.replace(
-        clip, tokens=clip.tokens[start:], raw=clip.raw[start:], pos=clip.pos[start:], actions=clip.actions[start:]
+        clip,
+        tokens=clip.tokens[start:],
+        raw=clip.raw[start:],
+        pos=clip.pos[start:],
+        actions=clip.actions[start:],
+        pose=None if clip.pose is None else clip.pose[start:],
+        target=None if clip.target is None else clip.target[start:],
     )
 
 
@@ -81,7 +89,7 @@ def load_folder(folder: str, actions: str, generated: bool = False) -> list[Clip
             nc = int(x["n_cond"]) if "n_cond" in x.files else 1
             if "tokens" in x.files:
                 key = "tokens_gen" if generated else "tokens"
-                clip = clip_from_tokens(name, x[key], x["token_grid"], state, act)
+                clip = clip_from_tokens(name, x[key], x["token_grid"], state, act, gripper=gripper)
             else:
                 if "z_clip" in x.files:
                     if generated:
@@ -91,7 +99,7 @@ def load_folder(folder: str, actions: str, generated: bool = False) -> list[Clip
                     zr, zg = x["z_real"], x["z_gen"]
                     L = min(len(zr), len(zg))
                     z = (zg if generated else zr)[:L]
-                clip = clip_from_latent(name, z, x["latent_shape"], state, act)
+                clip = clip_from_latent(name, z, x["latent_shape"], state, act, gripper=gripper)
         clip = cut(clip, nc - 1)
         if clip.frames >= 2:
             clips.append(clip)
@@ -119,6 +127,13 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--lambda-dist", type=float, default=1.0, help="weight of the distance alignment; 0 turns it off")
+    ap.add_argument(
+        "--target",
+        default="position",
+        choices=["position", "pose"],
+        help="what the distance alignment matches: position, the gripper's x, y, z in metres; pose, the 7-axis pose "
+        "(x, y, z, roll, pitch, yaw, gripper) with each axis divided by its spread over the training clips",
+    )
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
@@ -155,6 +170,11 @@ def main():
         np.mean([c.frames for c in pool]),
         args.actions,
     )
+    scale = None
+    if args.target == "pose":
+        scale = pose_scale(train)
+        train, val = pose_targets(train, scale), pose_targets(val, scale)
+        log.info("pose target, spread per axis: %s", np.array2string(scale, precision=4))
     sets = [("train", train)] + ([("held-out real", val)] if val else []) + eval_sets
 
     device = torch.device(args.device)
@@ -194,16 +214,27 @@ def main():
     print(text)
 
     os.makedirs(args.out, exist_ok=True)
+    scale_list = None if scale is None else scale.tolist()
     torch.save(
-        {"state_dict": head.state_dict(), "config": vars(args), "grid": head.grid}, os.path.join(args.out, "head.pt")
+        {"state_dict": head.state_dict(), "config": vars(args), "grid": head.grid, "pose_scale": scale_list},
+        os.path.join(args.out, "head.pt"),
     )
     with open(os.path.join(args.out, "results.json"), "w") as fh:
-        json.dump({"settings": vars(args), "rows": rows, "epochs": [dataclasses.asdict(e) for e in logs]}, fh, indent=1)
+        json.dump(
+            {
+                "settings": vars(args),
+                "pose_scale": scale_list,
+                "rows": rows,
+                "epochs": [dataclasses.asdict(e) for e in logs],
+            },
+            fh,
+            indent=1,
+        )
     with open(os.path.join(args.out, "results.md"), "w") as fh:
         fh.write(
             "# Planning readout on frozen latents\n\nWritten by `scripts/plan_head.py`. "
             f"{len(train)} training clips, {len(val)} held out, actions: {args.actions}, "
-            f"lambda_dist {args.lambda_dist}, dim {args.dim}, {args.epochs} epochs.\n\n"
+            f"lambda_dist {args.lambda_dist}, distance target {args.target}, dim {args.dim}, {args.epochs} epochs.\n\n"
             "rho: Spearman agreement between the distance of the readout's states and the end-effector distance "
             "over all frame pairs of a clip, mean over clips. turn angle: of the path of states. goal distance "
             "falls: share of steps along which the distance to the clip's last state falls. action R2: how much of "

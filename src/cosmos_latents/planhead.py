@@ -109,7 +109,9 @@ def fold_actions(chunks: np.ndarray) -> np.ndarray:
 class Clip:
     """One clip at latent frame rate: `tokens` [T, N, C] for the head, `raw` [T, D] (the flattened latent, or the
     token mean for a DiT block's tokens) for the raw readout, the end-effector position `pos` [T, 3] and the chunked
-    actions [T - 1, 28]."""
+    actions [T - 1, 28]. `pose` [T, 7] is the full gripper pose when the states have it (x, y, z, roll, pitch, yaw
+    unwrapped along the clip, gripper); `target` [T, D], when set, replaces `pos` as what the distance alignment
+    matches (`pose_targets`)."""
 
     name: str
     tokens: np.ndarray
@@ -117,14 +119,48 @@ class Clip:
     pos: np.ndarray
     actions: np.ndarray
     grid: tuple[int, int]
+    pose: np.ndarray | None = None
+    target: np.ndarray | None = None
 
     @property
     def frames(self) -> int:
         return len(self.tokens)
 
 
+def latent_pose(state: np.ndarray, gripper: np.ndarray | None, t: int) -> np.ndarray | None:
+    """The pose [t, 7] at the latent frames (x, y, z, roll, pitch, yaw unwrapped along the clip, gripper), or None
+    when the states have no angles or there is no gripper state."""
+    state = np.asarray(state, np.float64)
+    if gripper is None or state.shape[1] < 6:
+        return None
+    st = latent_states(state[:, :6], t)
+    g = latent_states(np.asarray(gripper, np.float64)[:, None], t)
+    return np.concatenate([st[:, :3], np.unwrap(st[:, 3:6], axis=0), g], axis=1)
+
+
+def pose_scale(clips: list[Clip]) -> np.ndarray:
+    """Spread [7] of the pose's motion from frame 0 over the frames of the clips: the unit each axis is counted in."""
+    d = np.concatenate([c.pose[1:] - c.pose[:1] for c in clips if c.pose is not None and c.frames >= 2])
+    return np.maximum(d.std(0), 1e-8)
+
+
+def pose_targets(clips: list[Clip], scale: np.ndarray) -> list[Clip]:
+    """The clips with the pose divided by `scale` as the target of the distance alignment, so that a typical motion
+    along any axis counts the same. Clips without a pose are refused."""
+    missing = [c.name for c in clips if c.pose is None]
+    if missing:
+        raise ValueError(f"{len(missing)} clips have no pose (states without angles or no gripper), e.g. {missing[0]}")
+    return [dataclasses.replace(c, target=c.pose / scale) for c in clips]
+
+
 def clip_from_latent(
-    name: str, z: np.ndarray, shape: tuple[int, ...], state: np.ndarray, actions: np.ndarray, patch: int = 2
+    name: str,
+    z: np.ndarray,
+    shape: tuple[int, ...],
+    state: np.ndarray,
+    actions: np.ndarray,
+    patch: int = 2,
+    gripper: np.ndarray | None = None,
 ) -> Clip:
     """A clip from a flattened latent z [T, C*h*w] with latent shape (C, _, h, w), per-pixel-frame states [Tp, >= 3]
     and actions [Tp - 1, 7]."""
@@ -136,17 +172,38 @@ def clip_from_latent(
     tokens = np.ascontiguousarray(latent_tokens(x, "patch", patch)[0].numpy())
     pos = latent_states(np.asarray(state, np.float64)[:, :3], t)
     # the tokens hold the latent's values in another order; distances, angles and linear fits do not see the order
-    return Clip(name, tokens, tokens.reshape(t, -1), pos, chunk_actions(actions, t), (h // patch, w // patch))
+    return Clip(
+        name,
+        tokens,
+        tokens.reshape(t, -1),
+        pos,
+        chunk_actions(actions, t),
+        (h // patch, w // patch),
+        latent_pose(state, gripper, t),
+    )
 
 
 def clip_from_tokens(
-    name: str, tokens: np.ndarray, grid: tuple[int, int], state: np.ndarray, actions: np.ndarray
+    name: str,
+    tokens: np.ndarray,
+    grid: tuple[int, int],
+    state: np.ndarray,
+    actions: np.ndarray,
+    gripper: np.ndarray | None = None,
 ) -> Clip:
     """A clip from a DiT block's tokens [T, N, C] on a token grid (h, w)."""
     tokens = np.asarray(tokens, np.float32)
     t = len(tokens)
     pos = latent_states(np.asarray(state, np.float64)[:, :3], t)
-    return Clip(name, tokens, tokens.mean(1), pos, chunk_actions(actions, t), tuple(int(v) for v in grid))
+    return Clip(
+        name,
+        tokens,
+        tokens.mean(1),
+        pos,
+        chunk_actions(actions, t),
+        tuple(int(v) for v in grid),
+        latent_pose(state, gripper, t),
+    )
 
 
 class PlanHead(nn.Module):
@@ -229,19 +286,20 @@ def plan_loss(
 
 
 def batch_tensors(clips: list[Clip], device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Clips of different lengths padded to the longest: tokens [B, T, N, C], actions [B, T - 1, 28], pos [B, T, 3],
-    valid [B, T]."""
+    """Clips of different lengths padded to the longest: tokens [B, T, N, C], actions [B, T - 1, 28], what the
+    distance alignment matches [B, T, D] (the clips' `target` when set, else `pos`), valid [B, T]."""
     t = max(c.frames for c in clips)
     n, c_in = clips[0].tokens.shape[1:]
     tokens = torch.zeros(len(clips), t, n, c_in)
     actions = torch.zeros(len(clips), t - 1, clips[0].actions.shape[1])
-    pos = torch.zeros(len(clips), t, 3)
+    ref = [c.pos if c.target is None else c.target for c in clips]
+    pos = torch.zeros(len(clips), t, ref[0].shape[1])
     valid = torch.zeros(len(clips), t, dtype=torch.bool)
     for i, clip in enumerate(clips):
         k = clip.frames
         tokens[i, :k] = torch.from_numpy(clip.tokens)
         actions[i, : k - 1] = torch.from_numpy(clip.actions)
-        pos[i, :k] = torch.from_numpy(clip.pos.astype(np.float32))
+        pos[i, :k] = torch.from_numpy(ref[i].astype(np.float32))
         valid[i, :k] = True
     return tokens.to(device), actions.to(device), pos.to(device), valid.to(device)
 

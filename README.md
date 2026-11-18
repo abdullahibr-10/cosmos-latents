@@ -585,6 +585,22 @@ bash jobs/submit.sh jobs/jupiter_plantest.sbatch PLAN_DIR=plantest_end1000 PROPO
 The pass is the released model's row: progress near the demonstration's 0.8 and length ratio near 1. The other
 three rows are then the model comparison under a planner that plans.
 
+With 1,000 rollouts and the end cost, every model reaches progress 0.76 (the demonstration 0.83) with plans 1.5 to
+1.8 times too long and end frames at 20 dB: different moves reach the same readout distance. `scripts/plan_axes.py`
+(`jobs/jupiter_planaxes.sbatch`) says which motions the cost sees: per axis of the gripper's motion, the R2 of a ridge
+fit from the change of the latent and of the readout, and how strongly their squared distances grow along it (a
+non-negative fit over all frame pairs, the largest 1). The readout's distance grows with y (1.00), x at half that
+(0.49), z at a fifth (0.19), and hardly with rotation and gripper (0.01 to 0.09), while the latent's distance grows
+with x (0.88), z (0.37), roll (0.26) and gripper (0.34) as well; rotation is weak in the latent itself (R2 0.04 to
+0.15). The readout learns this from its target: distances in metres of x, y, z, where y moves most. `--target pose`
+of `plan_head.py` makes the distance alignment match the 7-axis pose (x, y, z, roll, pitch, yaw unwrapped along the
+clip, gripper), each axis divided by its spread over the training clips, so that a typical motion along any axis
+counts the same (the spreads are kept in `head.pt`). The readout, the check and the planner on it, one after another:
+
+```bash
+p=$(bash jobs/submit.sh jobs/jupiter_planhead.sbatch TAG=pose "EXTRA=--target pose") && bash jobs/submit.sh --dependency=afterok:$p --kill-on-invalid-dep=yes jobs/jupiter_planaxes.sbatch TAG=pose && bash jobs/submit.sh --dependency=afterok:$p --kill-on-invalid-dep=yes jobs/jupiter_plantest.sbatch HEAD=$RESULTS_DIR/bridge/planhead/pose PLAN_DIR=plantest_end1000_pose PROPOSAL=velocity COST=end SAMPLES=100 ROUNDS=10 BATCH=16 NUM_STEPS=10 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 

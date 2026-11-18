@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import pathlib
 import subprocess
@@ -407,3 +408,62 @@ def test_local_script_on_a_trained_head(tmp_path):
     assert "| train | head | global, leave one clip out | 49 |" in text
     assert text.count("\n| ") == 13  # the header line and 2 sets x 3 readouts x 2 fits
     assert "local.md" in result.stdout
+
+
+def test_latent_pose_unwraps_and_carries_the_gripper():
+    from cosmos_latents.planhead import latent_pose
+
+    state = np.zeros((9, 6))
+    state[:, 5] = np.linspace(3.0, 3.6, 9)
+    state[state[:, 5] > np.pi, 5] -= 2 * np.pi  # yaw passes pi and wraps to -pi in the recording
+    grip = np.linspace(0, 1, 9)
+    pose = latent_pose(state, grip, 3)
+    assert pose.shape == (3, 7)
+    np.testing.assert_allclose(pose[:, 5], [3.0, 3.3, 3.6], atol=1e-9)  # unwrapped: no jump of 2 pi
+    np.testing.assert_allclose(pose[:, 6], [0.0, 0.5, 1.0])
+    assert latent_pose(state[:, :3], grip, 3) is None and latent_pose(state, None, 3) is None
+
+
+def test_pose_target_counts_every_axis_alike():
+    """Clips whose latent shows x, y (large motions, metres) and z (small) alike: a head trained on the metric
+    distance follows z less than a head trained on the pose with every axis at its own spread."""
+    from cosmos_latents.planhead import batch_tensors, clip_from_latent, fit_head, pose_scale, pose_targets
+
+    rng = np.random.default_rng(7)
+    mixing = rng.normal(size=(9, D)) * 0.3
+    spread = np.array([0.1, 0.1, 0.01])
+
+    def clip(i):
+        steps = rng.normal(size=(49, 3)) * spread / 4
+        pos = np.cumsum(steps, axis=0)
+        state = np.concatenate([pos, np.zeros((49, 3))], axis=1)
+        p = pos[[0] + [4 * k for k in range(1, 13)]] / spread  # what the image shows, every axis at its spread
+        feat = np.concatenate([p, np.sin(p), p**2 / 4], axis=1)
+        z = feat @ mixing + 0.02 * rng.normal(size=(13, D))
+        grip = np.full(49, 0.5)
+        return clip_from_latent(f"c{i}", z, (C, 13, H, W), state, world_actions(state, grip), gripper=grip)
+
+    clips = [clip(i) for i in range(120)]
+    train, val = clips[:100], clips[100:]
+    scale = pose_scale(train)
+    np.testing.assert_allclose(scale[:3] / scale[0], spread / spread[0], rtol=0.3)
+    with pytest.raises(ValueError):
+        pose_targets([dataclasses.replace(train[0], pose=None)], scale)
+    t_train, t_val = pose_targets(train, scale), pose_targets(val, scale)
+    assert batch_tensors(t_train[:2], "cpu")[2].shape[-1] == 7 and batch_tensors(train[:2], "cpu")[2].shape[-1] == 3
+
+    def z_agreement(trained):
+        torch.manual_seed(0)
+        head = PlanHead(train[0].tokens.shape[-1], train[0].grid, dim=32, width=16)
+        fit_head(head, trained[0], trained[1], epochs=30, batch_size=20, lr=3e-3, lambda_dist=1.0, log=lambda *_: None)
+        r = []
+        for c in val:
+            s = head_states(head, c, "cpu")
+            i, j = np.triu_indices(c.frames, 1)
+            ds = np.linalg.norm(s[i] - s[j], axis=1)
+            dz = np.abs(c.pos[i, 2] - c.pos[j, 2])
+            r.append(np.corrcoef(ds, dz)[0, 1])
+        return float(np.mean(r))
+
+    a, b = z_agreement((t_train, t_val)), z_agreement((train, val))
+    assert a > b + 0.05  # 0.34 against 0.24 with this seed
