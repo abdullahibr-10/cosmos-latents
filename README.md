@@ -601,6 +601,33 @@ counts the same (the spreads are kept in `head.pt`). The readout, the check and 
 p=$(bash jobs/submit.sh jobs/jupiter_planhead.sbatch TAG=pose "EXTRA=--target pose") && bash jobs/submit.sh --dependency=afterok:$p --kill-on-invalid-dep=yes jobs/jupiter_planaxes.sbatch TAG=pose && bash jobs/submit.sh --dependency=afterok:$p --kill-on-invalid-dep=yes jobs/jupiter_plantest.sbatch HEAD=$RESULTS_DIR/bridge/planhead/pose PLAN_DIR=plantest_end1000_pose PROPOSAL=velocity COST=end SAMPLES=100 ROUNDS=10 BATCH=16 NUM_STEPS=10 "EXTRA=--polish" "PLANS=released 2b_bridge_256_jupiter@20000 kl_control@8000 kl_A_05@8000"
 ```
 
+With the pose readout the readout sees x, y and z alike (distance weights 0.84, 1.00, 0.90; rotation 0.19 to 0.23,
+weak in the latent itself), and the plans grew to 1.8 to 1.9 times the demonstration's length: the readout was not
+what the planner exploited.
+
+Planning in the DiT's own feature space (`scripts/plan_hidden.py`, `jobs/jupiter_planhidden.sbatch`). In the papers
+that shape a latent for planning (temporal straightening, arXiv 2603.12231; Temporal-Distance JEPA, 2607.25337;
+value-guided JEPA, 2601.00844), the shaped space is the space the planner measures in, and the encoder is free to
+change it. Cosmos's latent space is fixed by its frozen VAE, so a loss on the DiT's output can only make it predict
+other paths, which is what loss A paid for in quality; the DiT's own features (block 8) are a space the losses can
+change for free (loss B straightened them to 3 degrees per token with the output unchanged). The planner here
+measures in that space: `cosmos.block_features` reads the tokens leaving block 8 for a clean latent noised to 0.3,
+with every action zero and the start frame as the conditioning frame, so that commanded actions cannot enter the
+features; the goal is the last latent frame of a clip of the start frame and then the goal frame held still. The
+cost is the RMS distance of the last imagined frame's features to the goal's, plus a penalty on moves beyond 2 std
+of the training moves (`planner.ood_penalty`, the guard of PLDM, 2502.14819). Two planners: CEM (100 x 10, velocity
+proposals) and gradient descent through the imagination (`planner.gd_plan`, `cosmos.imagine_batch(grad=True)`, each
+net call recomputed in the backward pass), the planner the straightening paper reports its gains with. Every plan is
+judged in the pose readout and by its end frame's PSNR, the same for every model. First a check along the real clips
+in each model's features (turn angle, share of steps along which the distance to the goal falls, agreement with the
+gripper's distance to its goal). The comparison: the baseline against straightB (the same recipe plus loss B), and
+kl_control against kl_B_05. Prediction, from the straightening paper: the straightened features plan better under
+gradient descent and little better under CEM. A smoke on the develbooster reservation first, the full run after it:
+
+```bash
+s=$(bash jobs/submit.sh --reservation=develbooster --time=00:45:00 jobs/jupiter_planhidden.sbatch N_CLIPS=1 PLAN_DIR=plan_hidden_smoke "EXTRA=--samples 16 --rounds 2 --gd-inits 2 --gd-iters 3" "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000") && bash jobs/submit.sh --dependency=afterok:$s --kill-on-invalid-dep=yes jobs/jupiter_planhidden.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 

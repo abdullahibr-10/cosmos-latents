@@ -247,3 +247,32 @@ def test_batched_imagination_plans_the_same():
     assert scored[0].end_cost == pytest.approx(0.0) and scored[1].end_cost > 0
     with pytest.raises(AssertionError):
         score_many(lambda seqs: [toy_world(seqs[0])], [real, real], goal)
+
+
+def test_ood_penalty_and_gradient_planning():
+    import torch
+
+    from cosmos_latents.planner import gd_plan, ood_penalty
+
+    std = np.full(7, 0.5)
+    a = np.zeros((2, 12, 7))
+    a[1, :, 0] = 2.0  # 4 std on one dimension
+    p = ood_penalty(a, std)
+    assert p[0] == 0.0 and np.isclose(p[1], (4 - 2) ** 2 / 6)
+    pt = ood_penalty(torch.tensor(a, requires_grad=True), std)
+    np.testing.assert_allclose(pt.detach().numpy(), p)
+
+    # a smooth toy cost: the end position of the summed translation against a goal
+    goal = torch.tensor([1.0, -0.5, 0.3])
+
+    def cost_fn(actions):
+        end = actions[..., :3].sum(1) * 0.1
+        return ((end - goal) ** 2).sum(-1)
+
+    inits = np.zeros((3, 12, 7), np.float32)
+    inits[1:, :, :3] = np.random.default_rng(0).normal(size=(2, 1, 3)) * 0.3
+    res = gd_plan(cost_fn, inits, std, gripper=0.2, iters=60, lr=0.1)
+    assert len(res.history) == 61 and len(res.history[0]) == 3
+    assert res.best_cost < 0.01 * min(res.history[0])
+    assert np.all(res.best[:, 6] == np.float32(0.2))
+    np.testing.assert_allclose(res.best[:, :3].sum(0) * 0.1, goal.numpy(), atol=0.05)

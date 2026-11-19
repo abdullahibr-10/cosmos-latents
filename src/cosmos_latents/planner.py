@@ -266,3 +266,64 @@ def table(rows: list[dict], columns: list[str] = SUMMARY_COLUMNS) -> str:
     lines = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
     lines += ["| " + " | ".join(fmt(c, r[c]) for c in columns) + " |" for r in rows]
     return "\n".join(lines) + "\n"
+
+
+def ood_penalty(actions, std, k: float = 2.0):
+    """Per sequence, the mean over steps and the six planned dimensions of relu(|a| / std - k)^2: zero for moves
+    within k standard deviations of the training moves, growing past them (the guard of PLDM, arXiv 2502.14819,
+    against a planner that exploits moves the model never saw). numpy [B, T, 7] -> [B], or a torch tensor, with
+    gradients."""
+    if isinstance(actions, np.ndarray):
+        z = np.abs(actions[..., :GRIPPER]) / np.maximum(np.asarray(std, np.float64)[:GRIPPER], 1e-12)
+        return (np.maximum(z - k, 0.0) ** 2).mean(axis=(-1, -2))
+    import torch
+
+    s = torch.as_tensor(np.maximum(np.asarray(std, np.float64)[:GRIPPER], 1e-12), dtype=actions.dtype)
+    z = actions[..., :GRIPPER].abs() / s.to(actions.device)
+    return (torch.relu(z - k) ** 2).mean(dim=(-1, -2))
+
+
+@dataclasses.dataclass
+class GDResult:
+    best: np.ndarray  # [T, 7]
+    best_cost: float
+    history: list[list[float]]  # the cost of every candidate at every iteration
+
+
+def gd_plan(
+    cost_fn: Callable,
+    inits: np.ndarray,
+    std: np.ndarray,
+    gripper: float,
+    iters: int = 20,
+    lr: float = 0.1,
+) -> GDResult:
+    """Gradient-descent planning: K action sequences `inits` [K, T, 7] optimised together with Adam on their six
+    planned dimensions, in units of the training moves' std (so one learning rate fits every dimension), the gripper
+    held at `gripper`. `cost_fn(actions)` takes a torch tensor [K, T, 7] that requires gradients and returns the cost
+    of each sequence [K]. The lowest cost seen at any iteration wins."""
+    import torch
+
+    s = torch.as_tensor(np.maximum(np.asarray(std, np.float64)[:GRIPPER], 1e-12), dtype=torch.float32)
+    u = (torch.as_tensor(np.asarray(inits, np.float32)[..., :GRIPPER]) / s).clone().requires_grad_(True)
+    opt = torch.optim.Adam([u], lr=lr)
+    best, best_cost, history = None, float("inf"), []
+
+    def actions_of(u_):
+        g = torch.full((*u_.shape[:-1], 1), float(gripper), dtype=u_.dtype)
+        return torch.cat([u_ * s, g], dim=-1)
+
+    for it in range(iters + 1):
+        a = actions_of(u)
+        cost = cost_fn(a)
+        values = cost.detach().cpu().double().numpy()
+        history.append(values.tolist())
+        k = int(values.argmin())
+        if values[k] < best_cost:
+            best_cost, best = float(values[k]), a[k].detach().cpu().numpy().astype(np.float32)
+        if it == iters:
+            break
+        opt.zero_grad()
+        cost.sum().backward()
+        opt.step()
+    return GDResult(best, best_cost, history)

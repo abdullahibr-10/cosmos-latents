@@ -226,58 +226,105 @@ def inference_conditions(model, data_batch: dict):
     return condition, uncondition
 
 
-@torch.no_grad()
 def imagine_batch(
     pipe,
     batch: dict,
-    actions: np.ndarray,
+    actions,
     guidance: float = ACTION_GUIDANCE,
     seed: int = 0,
     num_steps: int = 35,
     shift: float = 5.0,
+    grad: bool = False,
 ) -> torch.Tensor:
     """The latents [B, 16, Tl, h, w] (float32, GPU) the model imagines from the start frame of `batch` (`make_batch`)
     under B action sequences `actions` [B, T, 7], in one sampling run: NVIDIA's sampler step for step (the same
     scheduler, timesteps and shift as `generate_samples_from_batch`), with the same noise for every sequence (the one
     their seed draws for a single sample, so sequences differ in their actions only), the start frame encoded once,
     and at guidance 0 the conditional pass only (their sampler also runs the unconditional pass and multiplies it by
-    the guidance, 0). A batch of 1 reproduces `generate`."""
+    the guidance, 0). A batch of 1 reproduces `generate`. With `grad`, `actions` may be a tensor that requires
+    gradients and the latents carry them (each net call is recomputed in the backward pass instead of keeping its
+    activations; the scheduler, which keeps state, is not)."""
     from cosmos_predict2._src.imaginaire.utils import misc
 
     model = pipe.model
-    actions_t = torch.as_tensor(np.asarray(actions, np.float32))
+    as_array = torch.as_tensor(np.asarray(actions, np.float32)) if not torch.is_tensor(actions) else None
+    actions_t = actions.float() if as_array is None else as_array
     assert actions_t.dim() == 3, f"actions must be [B, T, 7], got {tuple(actions_t.shape)}"
-    data_batch = repeat_batch(batch, actions_t)
-    n = actions_t.shape[0]
+    with torch.set_grad_enabled(grad):
+        data_batch = repeat_batch(batch, actions_t)
+        n = actions_t.shape[0]
+        model._normalize_video_databatch_inplace(data_batch)
+        model._augment_image_dim_inplace(data_batch)
+        input_key = model.input_image_key if model.is_image_batch(data_batch) else model.input_data_key
+        t_pix, h_pix, w_pix = data_batch[input_key].shape[-3:]
+        state_shape = (
+            model.config.state_ch,
+            model.tokenizer.get_latent_num_frames(t_pix),
+            h_pix // model.tokenizer.spatial_compression_factor,
+            w_pix // model.tokenizer.spatial_compression_factor,
+        )
+        device = model.tensor_kwargs["device"]
+        noise = misc.arch_invariant_rand((1, *state_shape), torch.float32, device, seed)
+        noise = noise.expand(n, *state_shape).contiguous()
+        seed_g = torch.Generator(device=device)
+        seed_g.manual_seed(seed)
+        model.sample_scheduler.set_timesteps(
+            num_steps, device=device, shift=shift, use_kerras_sigma=model.config.use_kerras_sigma_at_inference
+        )
+        condition, uncondition = inference_conditions(model, data_batch)
+        latents = noise
+        for t in model.sample_scheduler.timesteps:
+            timestep = torch.stack([t]).unsqueeze(0)
+            velocity = _denoise(model, noise, latents, timestep, condition, grad)
+            if guidance != 0:
+                v_uncond = _denoise(model, noise, latents, timestep, uncondition, grad)
+                velocity = velocity + guidance * (velocity - v_uncond)
+            latents = model.sample_scheduler.step(
+                velocity.unsqueeze(0), t, latents.unsqueeze(0), return_dict=False, generator=seed_g
+            )[0].squeeze(0)
+        return latents.float()
+
+
+def _denoise(model, noise, latents, timestep, condition, grad: bool) -> torch.Tensor:
+    if not grad:
+        return model.denoise(noise, latents, timestep, condition)
+    from torch.utils.checkpoint import checkpoint
+
+    return checkpoint(model.denoise, noise, latents, timestep, condition, use_reentrant=False)
+
+
+def zero_action_condition(pipe, batch: dict, n: int, n_actions: int = 12, action_dim: int = 7):
+    """The conditional condition of `batch` (`make_batch`) for n rows with every action zero: the conditioning the
+    feature pass reads the model's hidden states under, the same for every clip it embeds, so that the commanded
+    actions do not enter the features."""
+    model = pipe.model
+    data_batch = repeat_batch(batch, torch.zeros(n, n_actions, action_dim))
     model._normalize_video_databatch_inplace(data_batch)
     model._augment_image_dim_inplace(data_batch)
-    input_key = model.input_image_key if model.is_image_batch(data_batch) else model.input_data_key
-    t_pix, h_pix, w_pix = data_batch[input_key].shape[-3:]
-    state_shape = (
-        model.config.state_ch,
-        model.tokenizer.get_latent_num_frames(t_pix),
-        h_pix // model.tokenizer.spatial_compression_factor,
-        w_pix // model.tokenizer.spatial_compression_factor,
+    return inference_conditions(model, data_batch)[0]
+
+
+def block_features(model, condition, x0: torch.Tensor, block: int, sigma: float, seed: int = 0) -> torch.Tensor:
+    """The tokens leaving `block` (1-based) [B, T, N, D] (float32) when the net sees the clean latent x0 [B, 16, T,
+    h, w] noised to `sigma` (the same noise for every row, drawn from `seed`) under `condition`, the start frame held
+    as the conditioning frame, as `denoise` holds it. Carries gradients to x0."""
+    b, c, t, h, w = x0.shape
+    g = torch.Generator(device="cpu")
+    g.manual_seed(seed)
+    eps = torch.randn((1, c, t, h, w), generator=g).to(x0.device).expand_as(x0)
+    xt = (1 - sigma) * x0.float() + sigma * eps
+    mask = condition.condition_video_input_mask_B_C_T_H_W[:1].repeat(1, c, 1, 1, 1).type_as(xt)
+    gt = condition.gt_frames[:1].type_as(xt)
+    x_in = gt * mask + xt * (1 - mask)
+    timesteps = torch.full((1, 1), sigma * 1000.0, device=x0.device, dtype=torch.float32)
+    _, hidden = model.net(
+        x_B_C_T_H_W=x_in.to(**model.tensor_kwargs),
+        timesteps_B_T=timesteps,
+        intermediate_feature_ids=[block - 1],
+        **condition.to_dict(),
     )
-    device = model.tensor_kwargs["device"]
-    noise = misc.arch_invariant_rand((1, *state_shape), torch.float32, device, seed)
-    noise = noise.expand(n, *state_shape).contiguous()
-    seed_g = torch.Generator(device=device)
-    seed_g.manual_seed(seed)
-    model.sample_scheduler.set_timesteps(
-        num_steps, device=device, shift=shift, use_kerras_sigma=model.config.use_kerras_sigma_at_inference
-    )
-    condition, uncondition = inference_conditions(model, data_batch)
-    latents = noise
-    for t in model.sample_scheduler.timesteps:
-        timestep = torch.stack([t]).unsqueeze(0)
-        velocity = model.denoise(noise, latents, timestep, condition)
-        if guidance != 0:
-            velocity = velocity + guidance * (velocity - model.denoise(noise, latents, timestep, uncondition))
-        latents = model.sample_scheduler.step(
-            velocity.unsqueeze(0), t, latents.unsqueeze(0), return_dict=False, generator=seed_g
-        )[0].squeeze(0)
-    return latents.float()
+    f = hidden[0].float()
+    return f.view(b, t, f.shape[1] // t, f.shape[2])
 
 
 def generate_action_chain(
