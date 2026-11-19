@@ -273,3 +273,26 @@ def test_imagine_batch_rows_differ_by_their_actions_only(monkeypatch):
     assert not torch.allclose(other[0], z[1])
     with pytest.raises(AssertionError):
         imagine_batch(pipe, batch, actions[0], guidance=0.0)
+
+
+def test_with_action_rebuilds_the_condition():
+    import dataclasses
+
+    from cosmos_latents.cosmos import with_action
+
+    @dataclasses.dataclass
+    class Cond:
+        action: torch.Tensor
+        gt_frames: torch.Tensor
+        _hidden: int = 3
+
+        def to_dict(self, skip_underscore=True):
+            d = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
+            return {k: v for k, v in d.items() if not (skip_underscore and k.startswith("_"))}
+
+    c = Cond(torch.zeros(2, 12, 7), torch.ones(1), _hidden=5)
+    a = torch.ones(2, 12, 7, requires_grad=True) * 2  # a tensor inside a graph
+    c2 = with_action(c, a)
+    assert c2.action is a and c2._hidden == 5 and torch.equal(c2.gt_frames, c.gt_frames)
+    assert torch.equal(c.action, torch.zeros(2, 12, 7))  # the original is untouched
+    c2.action.sum().backward()  # the gradient still flows

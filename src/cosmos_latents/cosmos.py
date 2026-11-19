@@ -271,7 +271,15 @@ def imagine_batch(
         model.sample_scheduler.set_timesteps(
             num_steps, device=device, shift=shift, use_kerras_sigma=model.config.use_kerras_sigma_at_inference
         )
-        condition, uncondition = inference_conditions(model, data_batch)
+        action = data_batch["action"]
+        if grad and action.requires_grad:
+            # NVIDIA's conditioner deep-copies the batch, which a tensor inside a graph does not allow: the
+            # conditions are built from a detached copy and the actions that carry the gradient put back after
+            data_batch["action"] = action.detach()
+            condition, uncondition = inference_conditions(model, data_batch)
+            condition, uncondition = with_action(condition, action), with_action(uncondition, action)
+        else:
+            condition, uncondition = inference_conditions(model, data_batch)
         latents = noise
         for t in model.sample_scheduler.timesteps:
             timestep = torch.stack([t]).unsqueeze(0)
@@ -283,6 +291,14 @@ def imagine_batch(
                 velocity.unsqueeze(0), t, latents.unsqueeze(0), return_dict=False, generator=seed_g
             )[0].squeeze(0)
         return latents.float()
+
+
+def with_action(condition, action: torch.Tensor):
+    """The condition with its `action` field replaced, rebuilt as NVIDIA's conditions rebuild themselves
+    (`type(self)(**self.to_dict(skip_underscore=False))`)."""
+    kwargs = condition.to_dict(skip_underscore=False)
+    kwargs["action"] = action
+    return type(condition)(**kwargs)
 
 
 def _denoise(model, noise, latents, timestep, condition, grad: bool) -> torch.Tensor:
