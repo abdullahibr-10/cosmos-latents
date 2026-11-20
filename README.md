@@ -628,6 +628,26 @@ gradient descent and little better under CEM. A smoke on the develbooster reserv
 s=$(bash jobs/submit.sh --reservation=develbooster --time=00:45:00 jobs/jupiter_planhidden.sbatch N_CLIPS=1 PLAN_DIR=plan_hidden_smoke "EXTRA=--samples 16 --rounds 2 --gd-inits 2 --gd-iters 3" "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000") && bash jobs/submit.sh --dependency=afterok:$s --kill-on-invalid-dep=yes jobs/jupiter_planhidden.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
 ```
 
+Result (64 clips; `scripts/plan_compare.py` gives the paired differences with bootstrap intervals): in the
+straightened block features (straightB: 4.4 degrees per token, the distance to the goal falling at every step,
+rho 0.86, against 119 degrees, 95% and 0.78 for the baseline) CEM gets 0.21 of the way instead of 0.09
+([+0.08, +0.17], better in 72% of clips) and moves the right way (cosine 0.41 against -0.15), and kl_B_05 0.33
+instead of kl_control's 0.10 ([+0.16, +0.30], 84% of clips); gradient descent gains direction but not progress.
+kl_A_05 (the straightened output) plans no better and its block features are worse (61%, rho 0.47). In every
+model the planner finds moves that score better than the real moves in 83 to 97% of clips while getting a third
+of the way: the raw feature distance is easy to fool.
+
+The temporal-distance cost (`src/cosmos_latents/tdcost.py`, after Temporal-Distance JEPA, arXiv 2607.25337): a
+head on each model's pooled block features (2 x 2 cells, 80 tokens) with a directed distance (MRN), trained on
+2,000 real clips so that the distance from the features of latent frame t to the goal at latent frame k equals k - t,
+with a hinge that keeps other clips' goals at least 4 away. The goals are embedded as the planner embeds them (start
+frame, then the goal frame held). `scripts/td_features.py` and `scripts/td_head.py` (`jobs/jupiter_td.sbatch`),
+then the planning test with that distance as the cost (`--td-head`, `TD_DIR`):
+
+```bash
+t=$(bash jobs/submit.sh jobs/jupiter_td.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000") && bash jobs/submit.sh --dependency=afterok:$t --kill-on-invalid-dep=yes jobs/jupiter_planhidden.sbatch PLAN_DIR=plan_td TD_DIR=$RESULTS_DIR/bridge/td "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 

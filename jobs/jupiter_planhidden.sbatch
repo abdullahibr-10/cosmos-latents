@@ -11,7 +11,9 @@
 # at a time on one node, into $RESULTS_DIR/bridge/${PLAN_DIR:-plan_hidden}/<RUN>; then the table over every run
 # there. PLANS as in jobs/jupiter_plantest.sbatch: released, or NAME@ITER (its EMA weights converted when not there
 # yet). N_CLIPS test clips (default 64, read before activate.sh), HEAD the readout that judges every model (default
-# $RESULTS_DIR/bridge/planhead/pose), EXTRA further options of plan_hidden.py (--samples, --rounds, --gd-iters ...).
+# $RESULTS_DIR/bridge/planhead/pose), EXTRA further options of plan_hidden.py (--samples, --rounds, --gd-iters ...),
+# TD_DIR a folder of temporal-distance heads (jobs/jupiter_td.sbatch: TD_DIR/<RUN>/head.pt), whose distance is then
+# the cost instead of the RMS feature distance.
 # Clips already done are skipped, so a job that ran out of time is resubmitted as it was. A smoke first:
 #   bash jobs/submit.sh --reservation=develbooster --time=00:45:00 jobs/jupiter_planhidden.sbatch N_CLIPS=1 PLAN_DIR=plan_hidden_smoke "EXTRA=--samples 16 --rounds 2 --gd-inits 2 --gd-iters 3" "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000"
 #   bash jobs/submit.sh jobs/jupiter_planhidden.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
@@ -104,6 +106,7 @@ for ((g = 0; g < gpus && g < ${#items[@]}; g++)); do
       read -r run dir <<<"${items[$i]}"
       log="$logs/$run.log"
       if [ "$dir" = - ]; then weights=(); else weights=(--checkpoint "$dir/model_ema_bf16.pt"); fi
+      if [ -n "${TD_DIR:-}" ]; then weights+=(--td-head "$TD_DIR/$run/head.pt"); fi
       echo "$(date +%T) GPU $g: $run (${weights[1]:-released}) into $base/$run"
       if on_gpu "$g" python "$PROJECT_DIR/scripts/plan_hidden.py" --head "$head" "${weights[@]}" --out "$base/$run" \
         --n "$n" ${EXTRA:-} >"$log" 2>&1; then

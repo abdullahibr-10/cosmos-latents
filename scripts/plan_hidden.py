@@ -87,7 +87,15 @@ def rms(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 def check_rows(records: list[dict]) -> dict:
     out = {"clips": len(records)}
-    for space in ("block", "vae"):
+    for space in ("block", "vae", "td"):
+        if f"{space}_goal_distance" not in records[0]:
+            continue
+        if space == "td":
+            out["td goal falls"] = float(np.nanmean([r["td_falls"] for r in records]))
+            d = np.concatenate([r["td_goal_distance"] for r in records])
+            p = np.concatenate([r["gripper_goal_distance"] for r in records])
+            out["td rho"] = float(spearmanr(d, p).statistic) if len(d) > 2 else float("nan")
+            continue
         out[f"{space} token angle"] = float(np.nanmean([r[f"{space}_token_angle"] for r in records]))
         out[f"{space} frame angle"] = float(np.nanmean([r[f"{space}_frame_angle"] for r in records]))
         out[f"{space} goal falls"] = float(np.nanmean([r[f"{space}_falls"] for r in records]))
@@ -126,6 +134,10 @@ def summary_md(label: str, summary: dict) -> str:
         lines.append(
             f"| {name} | {c['clips']} | {c[f'{space} token angle']:.1f} | {c[f'{space} frame angle']:.1f} | "
             f"{100 * c[f'{space} goal falls']:.0f}% | {c[f'{space} rho']:.2f} |"
+        )
+    if "td rho" in c:
+        lines.append(
+            f"| temporal-distance head | {c['clips']} | | | {100 * c['td goal falls']:.0f}% | {c['td rho']:.2f} |"
         )
     if summary.get("plans"):
         lines += [
@@ -166,8 +178,9 @@ def write_table(items: list[str], out: str) -> None:
     ]
     for label, s in rows:
         c = s["check"]
+        td = f" (head: falls {100 * c['td goal falls']:.0f}%, rho {c['td rho']:.2f})" if "td rho" in c else ""
         lines.append(
-            f"| {label} | {c['clips']} | {c['block token angle']:.1f} | {c['block frame angle']:.1f} | "
+            f"| {label}{td} | {c['clips']} | {c['block token angle']:.1f} | {c['block frame angle']:.1f} | "
             f"{100 * c['block goal falls']:.0f}% | {c['block rho']:.2f} | {c['vae frame angle']:.1f} | "
             f"{c['vae rho']:.2f} |"
         )
@@ -221,6 +234,12 @@ def main():
     ap.add_argument("--gd-inits", type=int, default=4)
     ap.add_argument("--gd-iters", type=int, default=20)
     ap.add_argument("--gd-lr", type=float, default=0.1)
+    ap.add_argument(
+        "--td-head",
+        default=None,
+        help="a temporal-distance head (td_head.py) on this model's block features: the cost is its distance "
+        "to the goal instead of the RMS feature distance",
+    )
     ap.add_argument("--guidance", type=float, default=ACTION_GUIDANCE)
     ap.add_argument("--resolution", default="256,320")
     args = ap.parse_args()
@@ -244,11 +263,20 @@ def main():
         gd_inits=args.gd_inits,
         gd_iters=args.gd_iters,
         gd_lr=args.gd_lr,
+        td_head=os.path.abspath(args.td_head) if args.td_head else "none",
         seed=args.seed,
     )
     res = tuple(int(x) for x in args.resolution.split(","))
     device = torch.device("cuda")
     head, head_cfg = load_head(args.head, device)
+    td = None
+    if args.td_head:
+        from cosmos_latents.tdcost import load_head as load_td
+        from cosmos_latents.tdcost import pool_tokens
+
+        td = load_td(args.td_head, device)
+        for p_ in td.parameters():
+            p_.requires_grad_(False)
     std = prior_std(head_cfg["train"][0])
     os.makedirs(args.out, exist_ok=True)
 
@@ -303,6 +331,14 @@ def main():
 
             f_real = features(z_real)[0]  # [T, N, D]
             f_goal = features(z_goal)[0, -1]  # [N, D]
+            s_goal = td(pool_tokens(f_goal)[None, None])[0, 0] if td is not None else None
+
+            def goal_cost(f: torch.Tensor) -> torch.Tensor:
+                """The cost of frames' block features f [B, N, D]: the temporal distance to the goal, or the RMS."""
+                if td is None:
+                    return rms(f, f_goal)
+                return td.distance(td(pool_tokens(f)[:, None])[:, 0], s_goal)
+
             states = np.asarray(meta["state"], np.float64)[:n_pix:4, :3]
             rec = {"gripper_goal_distance": np.linalg.norm(states - states[-1], axis=1)}
             rec["block_token_angle"], rec["block_frame_angle"] = path_angles(f_real)
@@ -311,6 +347,10 @@ def main():
             rec["vae_token_angle"], rec["vae_frame_angle"] = path_angles(zr)
             d_vae = rms(z_real[0].transpose(0, 1), z_goal[0, :, -1]).cpu().numpy()
             rec.update(block_goal_distance=d_block, vae_goal_distance=d_vae, block_falls=falls(d_block))
+            if td is not None:
+                with torch.no_grad():
+                    d_td = goal_cost(f_real).cpu().numpy()
+                rec.update(td_goal_distance=d_td, td_falls=falls(d_td))
             rec["vae_falls"] = falls(d_vae)
 
             actions_real = bridge_actions(meta["state"], meta["continuous_gripper_state"])[: n_pix - 1]
@@ -326,13 +366,13 @@ def main():
                 for k in range(0, len(seqs), args.batch):
                     chunk = np.stack([np.asarray(a, np.float32) for a in seqs[k : k + args.batch]])
                     z = imagine(chunk)
-                    d = rms(features(z)[:, -1], f_goal).cpu().numpy() + args.ood * ood_penalty(chunk, std)
+                    d = goal_cost(features(z)[:, -1]).cpu().numpy() + args.ood * ood_penalty(chunk, std)
                     out.extend(np.array([[0.0], [float(v)]]) for v in d)
                 return out
 
             def cost_torch(a: torch.Tensor) -> torch.Tensor:
                 z = imagine(a, grad=True)
-                return rms(features(z, grad=True)[:, -1], f_goal) + args.ood * ood_penalty(a, std).to(z.device)
+                return goal_cost(features(z, grad=True)[:, -1]) + args.ood * ood_penalty(a, std).to(z.device)
 
             if not grad_checked and "gd" in args.planners:
                 # at standing still, away from the goal (the real moves can sit at the cost's minimum)
@@ -381,7 +421,7 @@ def main():
                 z = imagine(np.stack([plans[k] for k in names]))
                 s = readout_many(head, z)
                 s_real = readout_many(head, z_real)[0]
-                feat_cost = rms(features(z)[:, -1], f_goal).cpu().numpy()
+                feat_cost = goal_cost(features(z)[:, -1]).cpu().numpy()
                 d_start = float(np.linalg.norm(s_real[0] - s_real[-1]))
                 end = real[0, :, -1].numpy()
                 for j, k in enumerate(names):
