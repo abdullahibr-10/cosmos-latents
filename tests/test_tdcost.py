@@ -68,3 +68,35 @@ def test_goal_video_holds_the_goal_frame():
     frames = np.arange(13)[:, None, None, None] * np.ones((13, 2, 2, 3), np.uint8)
     v = goal_video_frames(frames, 2, 13)
     assert v.shape == (13, 2, 2, 3) and v[0, 0, 0, 0] == 0 and np.all(v[1:, 0, 0, 0] == 8)
+
+
+def test_td_head_trains_on_fewer_clips_with_the_same_held_out_clips(tmp_path, monkeypatch):
+    import json
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import td_head
+
+    rng = np.random.default_rng(0)
+    feats = tmp_path / "features"
+    feats.mkdir()
+    for i in range(40):
+        np.savez(
+            feats / f"c{i:02d}.npz",
+            states=rng.normal(size=(4, 80, 8)).astype(np.float16),
+            goals=rng.normal(size=(3, 80, 8)).astype(np.float16),
+            goal_index=np.array([1, 2, 3]),
+        )
+    out = {}
+    for n in (0, 9):
+        o = tmp_path / f"head{n}"
+        args = ["td_head.py", "--features", str(feats), "--out", str(o), "--epochs", "2", "--device", "cpu"]
+        monkeypatch.setattr(sys, "argv", args + (["--n-train", str(n)] if n else []))
+        td_head.main()
+        with open(o / "results.json") as fh:
+            out[n] = json.load(fh)["settings"]
+        assert os.path.exists(o / "head.pt")
+    assert out[0]["training clips"] == 36 and out[0]["epochs run"] == 2
+    assert out[9]["training clips"] == 9 and out[9]["epochs run"] == 8  # 2 x 36 / 9: the same number of updates
+    assert load_head(str(tmp_path / "head9" / "head.pt"))  # loads

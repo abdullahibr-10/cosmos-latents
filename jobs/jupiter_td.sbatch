@@ -11,7 +11,9 @@
 # scripts/td_features.py embeds N_CLIPS (default 2000) real training clips (the clips of
 # $RESULTS_DIR/bridge/planhead/real), then scripts/td_head.py trains the head, into
 # $RESULTS_DIR/bridge/${TD_NAME:-td}/<RUN> (features/, head.pt, results.md). PLANS as in jobs/jupiter_planhidden.sbatch.
-# Clips already embedded are skipped. EXTRA further options of td_head.py.
+# Clips already embedded are skipped. EXTRA further options of td_head.py. FEATURES_FROM the TD_NAME of an earlier
+# run whose features to use (no embedding then, the head only, minutes), for example the data-size ablation:
+#   bash jobs/submit.sh --time=01:00:00 jobs/jupiter_td.sbatch TD_NAME=td_n100 FEATURES_FROM=td "EXTRA=--n-train 100" "PLANS=..."
 #   bash jobs/submit.sh jobs/jupiter_td.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
 set -euo pipefail
 unset SLURM_EXPORT_ENV
@@ -26,6 +28,8 @@ refresh_dates
 start_monitor
 trap stop_monitor EXIT
 base="$RESULTS_DIR/bridge/${TD_NAME:-td}"
+from="${FEATURES_FROM:+$RESULTS_DIR/bridge/$FEATURES_FROM}"
+[ "${from:-$base}" != "$base" ] || from=""
 clips="$RESULTS_DIR/bridge/planhead/real"
 [ -d "$clips" ] || { echo "no clips in $clips" >&2; exit 1; }
 gpus="${SLURM_GPUS_ON_NODE:-$(nvidia-smi -L | wc -l)}"
@@ -60,10 +64,17 @@ for e in $PLANS; do
   [ -d "$dir/model" ] || { echo "$e: no checkpoint $dir" >&2; exit 1; }
   items+=("${name}_$(printf %06d "$iter") $(readlink -m "$dir")")
 done
-for c in "${items[@]}"; do
-  read -r run dir <<<"$c"
-  [ "$dir" = - ] || convert "$dir/model" "$dir" "$run"
-done
+if [ -n "$from" ]; then
+  for c in "${items[@]}"; do
+    read -r run dir <<<"$c"
+    [ -d "$from/$run/features" ] || { echo "$run: no features in $from/$run/features" >&2; exit 1; }
+  done
+else
+  for c in "${items[@]}"; do
+    read -r run dir <<<"$c"
+    [ "$dir" = - ] || convert "$dir/model" "$dir" "$run"
+  done
+fi
 
 # The CPUs of this job next to GPU $1 (NVML, as NVIDIA's training binds its processes), or nothing if unknown.
 cpus_near() {
@@ -91,7 +102,7 @@ on_gpu() {
   fi
 }
 
-echo "${#items[@]} model(s), $n clips, on $gpus GPUs, into $base, logs in $logs"
+echo "${#items[@]} model(s), ${from:+features of $from, }$n clips, on $gpus GPUs, into $base, logs in $logs"
 failed="$logs/failed"
 : >"$failed"
 pids=()
@@ -102,9 +113,10 @@ for ((g = 0; g < gpus && g < ${#items[@]}; g++)); do
       log="$logs/$run.log"
       if [ "$dir" = - ]; then weights=(); else weights=(--checkpoint "$dir/model_ema_bf16.pt"); fi
       echo "$(date +%T) GPU $g: $run"
-      if on_gpu "$g" python "$PROJECT_DIR/scripts/td_features.py" --clips "$clips" "${weights[@]}" \
-        --out "$base/$run/features" --n "$n" >"$log" 2>&1 \
-        && on_gpu "$g" python "$PROJECT_DIR/scripts/td_head.py" --features "$base/$run/features" --out "$base/$run" \
+      features="${from:-$base}/$run/features"
+      if { [ -n "$from" ] || on_gpu "$g" python "$PROJECT_DIR/scripts/td_features.py" --clips "$clips" "${weights[@]}" \
+        --out "$features" --n "$n" >"$log" 2>&1; } \
+        && on_gpu "$g" python "$PROJECT_DIR/scripts/td_head.py" --features "$features" --out "$base/$run" \
           ${EXTRA:-} >>"$log" 2>&1; then
         echo "$(date +%T) GPU $g: $run done"
         cat "$base/$run/results.md"

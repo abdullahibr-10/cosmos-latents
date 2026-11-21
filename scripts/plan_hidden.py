@@ -222,7 +222,16 @@ def main():
     ap.add_argument("--experiment", default=None)
     ap.add_argument("--data", default=os.environ.get("DATA_DIR"))
     ap.add_argument("--n", type=int, default=64)
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0, help="the noise of the imagination and of the feature pass")
+    ap.add_argument(
+        "--clip-seed",
+        type=int,
+        default=None,
+        help="which test clips are drawn (default --seed)",
+    )
+    ap.add_argument(
+        "--plan-seed", type=int, default=None, help="the planners' own randomness (default --seed); recorded when given"
+    )
     ap.add_argument("--block", type=int, default=8)
     ap.add_argument("--feature-sigma", type=float, default=0.3)
     ap.add_argument("--num-steps", type=int, default=10)
@@ -266,6 +275,10 @@ def main():
         td_head=os.path.abspath(args.td_head) if args.td_head else "none",
         seed=args.seed,
     )
+    if args.plan_seed is not None:
+        settings["plan_seed"] = args.plan_seed
+    clip_seed = args.seed if args.clip_seed is None else args.clip_seed
+    plan_seed = args.seed if args.plan_seed is None else args.plan_seed
     res = tuple(int(x) for x in args.resolution.split(","))
     device = torch.device("cuda")
     head, head_cfg = load_head(args.head, device)
@@ -283,14 +296,14 @@ def main():
     def output_for(ann: str) -> str:
         return os.path.join(args.out, os.path.splitext(os.path.basename(ann))[0] + ".npz")
 
-    pairs = list_bridge(args.data, args.n, seed=args.seed, split="test")
+    pairs = list_bridge(args.data, args.n, seed=clip_seed, split="test")
     todo = [(v, a) for v, a in pairs if not is_current(output_for(a), **settings)]
     log.info("%s: %d of %d clips done", settings["checkpoint"], len(pairs) - len(todo), len(pairs))
     if todo:
         pipe = load_pipeline(args.model, args.checkpoint, args.experiment)
         model = pipe.model
         n_pix = pixel_frames(model)
-        rng = np.random.default_rng(args.seed)
+        rng = np.random.default_rng(plan_seed)
         grad_checked = False
         for i, (video_path, ann) in enumerate(todo, 1):
             t0 = time.time()
@@ -402,7 +415,7 @@ def main():
                     gripper=gripper,
                     samples=args.samples,
                     rounds=args.rounds,
-                    seed=args.seed,
+                    seed=plan_seed,
                     cost="end",
                     proposal="velocity",
                     polish=True,

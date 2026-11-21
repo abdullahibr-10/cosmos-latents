@@ -6,6 +6,9 @@ the two means, the mean difference with a 95% paired bootstrap interval over cli
 where the treated model is better, and the two-sided sign test over the clips that differ. A difference whose
 interval excludes 0 holds over these clips.
 
+Each side can be several runs joined by commas (FOLDER,FOLDER=FOLDER,FOLDER): per clip, the mean over the runs that
+have it. Runs of the same clips with other planner seeds are so averaged per clip, and runs of other clips add clips.
+
     python scripts/plan_compare.py --base $RESULTS_DIR/bridge/plan_hidden \\
         --pairs 2b_bridge_256_straightB_020000=2b_bridge_256_jupiter_020000 kl_B_05_008000=kl_control_008000 \\
         --out $RESULTS_DIR/bridge/plan_hidden/compare.md
@@ -38,6 +41,16 @@ def load_run(folder: str) -> dict[str, dict[str, float]]:
     if not out:
         raise FileNotFoundError(f"no clip files in {folder}")
     return out
+
+
+def load_runs(folders: list[str]) -> dict[str, dict[str, float]]:
+    """{clip: {key: mean over the runs that have the clip and the key}} of several runs."""
+    values: dict[str, dict[str, list[float]]] = {}
+    for folder in folders:
+        for clip, rec in load_run(folder).items():
+            for k, v in rec.items():
+                values.setdefault(clip, {}).setdefault(k, []).append(v)
+    return {clip: {k: float(np.mean(v)) for k, v in rec.items()} for clip, rec in values.items()}
 
 
 def paired(diff: np.ndarray, draws: int = 10_000, seed: int = 0) -> tuple[float, float, float]:
@@ -125,7 +138,9 @@ def main():
         if not control:
             raise SystemExit(f"{pair}: give TREATED=CONTROL")
         rows = compare(
-            load_run(os.path.join(args.base, treated)), load_run(os.path.join(args.base, control)), args.planners
+            load_runs([os.path.join(args.base, f) for f in treated.split(",")]),
+            load_runs([os.path.join(args.base, f) for f in control.split(",")]),
+            args.planners,
         )
         parts.append(table(f"{treated} against {control}", rows))
     text = "\n".join(parts)

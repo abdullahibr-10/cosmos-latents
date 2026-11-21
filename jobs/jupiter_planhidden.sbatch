@@ -13,7 +13,8 @@
 # yet). N_CLIPS test clips (default 64, read before activate.sh), HEAD the readout that judges every model (default
 # $RESULTS_DIR/bridge/planhead/pose), EXTRA further options of plan_hidden.py (--samples, --rounds, --gd-iters ...),
 # TD_DIR a folder of temporal-distance heads (jobs/jupiter_td.sbatch: TD_DIR/<RUN>/head.pt), whose distance is then
-# the cost instead of the RMS feature distance.
+# the cost instead of the RMS feature distance; a TD_DIR without a leading / is a folder of $RESULTS_DIR/bridge
+# (TD_DIR=td is $RESULTS_DIR/bridge/td).
 # Clips already done are skipped, so a job that ran out of time is resubmitted as it was. A smoke first:
 #   bash jobs/submit.sh --reservation=develbooster --time=00:45:00 jobs/jupiter_planhidden.sbatch N_CLIPS=1 PLAN_DIR=plan_hidden_smoke "EXTRA=--samples 16 --rounds 2 --gd-inits 2 --gd-iters 3" "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000"
 #   bash jobs/submit.sh jobs/jupiter_planhidden.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
@@ -31,6 +32,7 @@ start_monitor
 trap stop_monitor EXIT
 base="$RESULTS_DIR/bridge/${PLAN_DIR:-plan_hidden}"
 head="${HEAD:-$RESULTS_DIR/bridge/planhead/pose}"
+if [ -n "${TD_DIR:-}" ] && [[ "$TD_DIR" != /* ]]; then TD_DIR="$RESULTS_DIR/bridge/$TD_DIR"; fi
 [ -f "$head/head.pt" ] || { echo "no head in $head" >&2; exit 1; }
 gpus="${SLURM_GPUS_ON_NODE:-$(nvidia-smi -L | wc -l)}"
 logs="$LOG_DIR/$SLURM_JOB_NAME-$SLURM_JOB_ID"
@@ -64,6 +66,12 @@ for e in $PLANS; do
   [ -d "$dir/model" ] || { echo "$e: no checkpoint $dir" >&2; exit 1; }
   items+=("${name}_$(printf %06d "$iter") $(readlink -m "$dir")")
 done
+if [ -n "${TD_DIR:-}" ]; then
+  for c in "${items[@]}"; do
+    read -r run dir <<<"$c"
+    [ -f "$TD_DIR/$run/head.pt" ] || { echo "$run: no head $TD_DIR/$run/head.pt" >&2; exit 1; }
+  done
+fi
 for c in "${items[@]}"; do
   read -r run dir <<<"$c"
   [ "$dir" = - ] || convert "$dir/model" "$dir" "$run"

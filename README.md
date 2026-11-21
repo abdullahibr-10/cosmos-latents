@@ -648,6 +648,22 @@ then the planning test with that distance as the cost (`--td-head`, `TD_DIR`):
 t=$(bash jobs/submit.sh jobs/jupiter_td.sbatch "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000") && bash jobs/submit.sh --dependency=afterok:$t --kill-on-invalid-dep=yes jobs/jupiter_planhidden.sbatch PLAN_DIR=plan_td TD_DIR=$RESULTS_DIR/bridge/td "PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
 ```
 
+Firming up result 3 and the data-size ablation. The earlier run (`plan_td`) used 64 clips and one planner seed.
+`--plan-seed` changes only the planners' randomness (the noise of the imagination and of the feature pass stays
+that of `--seed`, as in the judges' training); `--clip-seed` draws other test clips (64 new clips overlap the first
+64 in about one clip). `scripts/plan_compare.py` takes several runs per side (`A,B=C,D`) and averages them per clip,
+so the seeds are pooled and the clip sets joined. The data-size ablation trains the judges on 100, 300 and 1,000 of
+the 1,800 training clips (`td_head.py --n-train`, the same held-out clips and number of updates) from the features
+already embedded (`FEATURES_FROM=td`), then plans with the 100- and 300-clip judges. Does straightening let the judge
+learn from fewer clips?
+
+```bash
+P="PLANS=2b_bridge_256_jupiter@20000 2b_bridge_256_straightB@20000 kl_control@8000 kl_B_05@8000"
+bash jobs/submit.sh jobs/jupiter_planhidden.sbatch PLAN_DIR=plan_td_s1 TD_DIR=td "EXTRA=--plan-seed 1" "$P"
+bash jobs/submit.sh jobs/jupiter_planhidden.sbatch PLAN_DIR=plan_td_c1 TD_DIR=td "EXTRA=--clip-seed 1" "$P"
+for n in 100 300 1000; do bash jobs/submit.sh --time=01:00:00 jobs/jupiter_td.sbatch TD_NAME=td_n$n FEATURES_FROM=td "EXTRA=--n-train $n" "$P"; done
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 

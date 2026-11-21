@@ -24,7 +24,7 @@ and of one of two kinds:
                                   (planhead.integrate_actions), so NVIDIA's data loader is unchanged. The head is part
                                   of the net (optimizer, FSDP, EMA and checkpoints see it; inference loads non-strict
                                   and ignores it).
-
+s
 Two ways to weight the main loss and the term: `total = main + straighten_lambda * term` (the paper's form, the
 default), or with `straighten_alpha` in (0, 1) the convex form of the weight ablation, `total = (1 - alpha) * main +
 alpha * term`, which is the first form with lambda = alpha / (1 - alpha) up to a factor on the whole loss (Adam does
