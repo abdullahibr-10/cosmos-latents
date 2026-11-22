@@ -664,6 +664,11 @@ bash jobs/submit.sh jobs/jupiter_planhidden.sbatch PLAN_DIR=plan_td_c1 TD_DIR=td
 for n in 100 300 1000; do bash jobs/submit.sh --time=01:00:00 jobs/jupiter_td.sbatch TD_NAME=td_n$n FEATURES_FROM=td "EXTRA=--n-train $n" "$P"; done
 ```
 
+Other planning costs (`plan_hidden.py --cost`): `block_std` standardises each channel of the block features on the
+start and goal frames before the RMS (does a straightened layer plan better only because a few channels grew?),
+`vae` compares the last latent frame and `pixel` the decoded last frame with the goal (the sampling planner only).
+Each in its own `PLAN_DIR`, for example `PLAN_DIR=plan_cost_vae "EXTRA=--cost vae"`.
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 

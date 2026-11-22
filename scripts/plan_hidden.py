@@ -65,6 +65,7 @@ from plan_test import load_head, prior_std, readout_many  # noqa: E402
 
 log = logging.getLogger("plan_hidden")
 PLANS = ("real", "still", "cem", "gd")
+COSTS = ("block", "block_std", "vae", "pixel")
 
 
 def path_angles(z: torch.Tensor) -> tuple[float, float]:
@@ -249,6 +250,14 @@ def main():
         help="a temporal-distance head (td_head.py) on this model's block features: the cost is its distance "
         "to the goal instead of the RMS feature distance",
     )
+    ap.add_argument(
+        "--cost",
+        default="block",
+        choices=COSTS,
+        help="what the planner compares with the goal: block (RMS of block features), block_std (the same with "
+        "each channel standardised on the start and goal frames), vae (RMS of the last latent frame), pixel (RMS "
+        "of the decoded last frame; sampling planner only)",
+    )
     ap.add_argument("--guidance", type=float, default=ACTION_GUIDANCE)
     ap.add_argument("--resolution", default="256,320")
     args = ap.parse_args()
@@ -258,6 +267,10 @@ def main():
         return
     if not args.head:
         ap.error("--head is required (or --table)")
+    if args.td_head and args.cost != "block":
+        ap.error("--td-head replaces the block cost; give no --cost with it")
+    if args.cost == "pixel" and "gd" in args.planners:
+        ap.error("--cost pixel: the gradient through the decoder does not fit; use --planners cem")
 
     settings = dict(
         checkpoint=os.path.abspath(args.checkpoint) if args.checkpoint else "released",
@@ -277,6 +290,8 @@ def main():
     )
     if args.plan_seed is not None:
         settings["plan_seed"] = args.plan_seed
+    if args.cost != "block":  # recorded only then, so that the runs made before this option stay current
+        settings["cost"] = args.cost
     clip_seed = args.seed if args.clip_seed is None else args.clip_seed
     plan_seed = args.seed if args.plan_seed is None else args.plan_seed
     res = tuple(int(x) for x in args.resolution.split(","))
@@ -352,6 +367,25 @@ def main():
                     return rms(f, f_goal)
                 return td.distance(td(pool_tokens(f)[:, None])[:, 0], s_goal)
 
+            # per channel, over the tokens of the start frame and the goal (what the planner sees, nothing else)
+            seen = torch.cat([f_real[0], f_goal]).float()
+            mu, sd = seen.mean(0), seen.std(0)
+            sd = sd.clamp_min(1e-3 * float(sd.mean()))
+            goal_pixels = real[0, :, -1].cuda().float() / 127.5 - 1.0  # [3, H, W]
+
+            def end_cost(z: torch.Tensor, grad: bool = False) -> torch.Tensor:
+                """The planning cost [B] of imagined latents z [B, 16, T, h, w] (--cost)."""
+                if args.cost == "vae":
+                    return rms(z[:, :, -1].float(), z_goal[0, :, -1])
+                if args.cost == "pixel":
+                    with torch.no_grad():  # one clip at a time, as decode() does: [B, 3, H, W] in [-1, 1]
+                        frames = torch.cat([model.decode(z[i : i + 1])[:, :, -1].float() for i in range(len(z))])
+                    return rms(frames.clamp(-1, 1), goal_pixels)
+                f = features(z, grad=grad)[:, -1]
+                if args.cost == "block_std":
+                    return rms((f.float() - mu) / sd, (f_goal.float() - mu) / sd)
+                return goal_cost(f)
+
             states = np.asarray(meta["state"], np.float64)[:n_pix:4, :3]
             rec = {"gripper_goal_distance": np.linalg.norm(states - states[-1], axis=1)}
             rec["block_token_angle"], rec["block_frame_angle"] = path_angles(f_real)
@@ -379,13 +413,14 @@ def main():
                 for k in range(0, len(seqs), args.batch):
                     chunk = np.stack([np.asarray(a, np.float32) for a in seqs[k : k + args.batch]])
                     z = imagine(chunk)
-                    d = goal_cost(features(z)[:, -1]).cpu().numpy() + args.ood * ood_penalty(chunk, std)
+                    with torch.no_grad():
+                        d = end_cost(z).cpu().numpy() + args.ood * ood_penalty(chunk, std)
                     out.extend(np.array([[0.0], [float(v)]]) for v in d)
                 return out
 
             def cost_torch(a: torch.Tensor) -> torch.Tensor:
                 z = imagine(a, grad=True)
-                return goal_cost(features(z, grad=True)[:, -1]) + args.ood * ood_penalty(a, std).to(z.device)
+                return end_cost(z, grad=True) + args.ood * ood_penalty(a, std).to(z.device)
 
             if not grad_checked and "gd" in args.planners:
                 # at standing still, away from the goal (the real moves can sit at the cost's minimum)
@@ -434,7 +469,7 @@ def main():
                 z = imagine(np.stack([plans[k] for k in names]))
                 s = readout_many(head, z)
                 s_real = readout_many(head, z_real)[0]
-                feat_cost = goal_cost(features(z)[:, -1]).cpu().numpy()
+                feat_cost = end_cost(z).cpu().numpy()
                 d_start = float(np.linalg.norm(s_real[0] - s_real[-1]))
                 end = real[0, :, -1].numpy()
                 for j, k in enumerate(names):
