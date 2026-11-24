@@ -669,6 +669,15 @@ start and goal frames before the RMS (does a straightened layer plan better only
 `vae` compares the last latent frame and `pixel` the decoded last frame with the goal (the sampling planner only).
 Each in its own `PLAN_DIR`, for example `PLAN_DIR=plan_cost_vae "EXTRA=--cost vae"`.
 
+The kl runs for 20,000 steps (the 8,000-step grid was compared with runs of 20,000 steps without kl, which is not a
+matched comparison). `jobs/kl_grid.sh` takes `SUFFIX` (new run names), `SEGMENTS` (training jobs that continue one
+another; a job has 12 hours), `MID` (the middle evaluation) and `PLAN=hidden` (planning with the plain block distance,
+the pixel distance and the learned judge, after the trainings):
+
+```bash
+bash jobs/kl_grid.sh BETA=10 ITERS=20000 SAVE=1000 SEGMENTS=4 MID=8000 SUFFIX=_20k LOSSES=A "ALPHAS=0.2 0.5" PLAN=hidden
+```
+
 Tests: `(source setup/activate.sh && cd "$PROJECT_DIR" && python -m pytest)`; `tests/test_straighten.py` composes the
 experiment with NVIDIA's config code and runs only with `CL_NVIDIA_TESTS=1` in that environment.
 
